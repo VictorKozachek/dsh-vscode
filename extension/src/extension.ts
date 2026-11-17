@@ -5,7 +5,7 @@ import * as vscode from 'vscode';
 import { PROTOCOL_VERSION } from '@dsh-vscode/protocol';
 import { ChatViewProvider } from './views/chatViewProvider';
 import { notifySessionsManagerChanged, registerSessionsView } from './views/sessionsView';
-import type { ChatPanelStateDto } from './views/chatHtml';
+import type { ChatPanelStateDto, SessionsGroupDto } from './views/chatHtml';
 import { createSessionCommands, type SessionManager } from './sessions/sessionManager';
 import { NewSessionController } from './views/newSessionController';
 import {
@@ -56,7 +56,8 @@ export const COMMAND_IDS = {
   reportDiagnostics: 'dsh.reportDiagnostics',
   resumeLastSession: 'dsh.resumeLastSession',
   openSettings: 'dsh.openSettings',
-  choosePrimaryWorkspace: 'dsh.choosePrimaryWorkspace'
+  choosePrimaryWorkspace: 'dsh.choosePrimaryWorkspace',
+  openSessionsPanel: 'dsh.sessions.openPanel'
 } as const;
 
 export type CommandId = (typeof COMMAND_IDS)[keyof typeof COMMAND_IDS];
@@ -71,7 +72,8 @@ const COMMAND_TITLES: Readonly<Record<CommandId, string>> = {
   [COMMAND_IDS.reportDiagnostics]: 'DSH: Report Diagnostics',
   [COMMAND_IDS.resumeLastSession]: 'DSH: Resume Last Session',
   [COMMAND_IDS.openSettings]: 'DSH: Open Settings',
-  [COMMAND_IDS.choosePrimaryWorkspace]: 'DSH: Choose Primary Workspace'
+  [COMMAND_IDS.choosePrimaryWorkspace]: 'DSH: Choose Primary Workspace',
+  [COMMAND_IDS.openSessionsPanel]: 'DSH: Open Sessions Panel'
 };
 
 let statusBarItem: vscode.StatusBarItem | undefined;
@@ -297,6 +299,40 @@ export function activate(context: vscode.ExtensionContext): void {
       cancel: () => {
         newSessionController?.cancel();
       }
+    },
+    sessions: {
+      select: async (id) => {
+        await sessionManager?.resume(id);
+        updateStatusBar();
+        await chatViewProvider?.postMessage({
+          type: 'sessionsOpen',
+          group: await buildSessionsGroup()
+        });
+      },
+      action: async (_id, action) => {
+        if (action === 'stop') {
+          await sessionManager?.pause();
+        } else if (action === 'rename') {
+          await vscode.window.showInformationMessage(
+            'DSH: переименование сессии появится вместе с методом рантайма.'
+          );
+        } else {
+          await vscode.window.showInformationMessage(
+            'DSH: удаление сессии недоступно в ACP-рантайме.'
+          );
+        }
+        await chatViewProvider?.postMessage({
+          type: 'sessionsOpen',
+          group: await buildSessionsGroup()
+        });
+      },
+      refresh: async () => {
+        await chatViewProvider?.postMessage({
+          type: 'sessionsOpen',
+          group: await buildSessionsGroup()
+        });
+      },
+      close: () => undefined
     },
     settings: {
       apply: async (values) => {
@@ -619,7 +655,47 @@ function maybeWarnRemoteRuntime(): void {
   }
 }
 
+/** DTO списка сессий для webview-панели (#026). */
+async function buildSessionsGroup(): Promise<SessionsGroupDto> {
+  const workspaceName = vscode.workspace.workspaceFolders?.[0]?.name ?? 'no workspace';
+  const manager = sessionManager;
+  if (manager === null) {
+    return {
+      workspaceName,
+      sessions: [],
+      activeId: null,
+      error: 'менеджер сессий не подключён: откройте воркспейс'
+    };
+  }
+  try {
+    const sessions = await manager.list();
+    const activeId = manager.state.sessionId;
+    return {
+      workspaceName,
+      activeId,
+      sessions: sessions.map((session) => ({
+        id: session.id,
+        title: session.title ?? '',
+        updatedAt: session.updatedAt,
+        active: session.id === activeId,
+        actions: session.id === activeId ? ['rename', 'stop'] : ['rename']
+      }))
+    };
+  } catch (error) {
+    return {
+      workspaceName,
+      sessions: [],
+      activeId: null,
+      error: error instanceof Error ? error.message : String(error)
+    };
+  }
+}
+
 async function runCommand(command: CommandId): Promise<void> {
+  if (command === COMMAND_IDS.openSessionsPanel) {
+    await chatViewProvider?.postMessage({ type: 'sessionsOpen', group: await buildSessionsGroup() });
+    return;
+  }
   if (command === COMMAND_IDS.openTaskBoard) {
     await kanbanProvider?.refresh();
     try {

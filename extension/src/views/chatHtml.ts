@@ -93,6 +93,23 @@ export interface ChatSessionDto {
   readonly historyState: 'replayed' | 'empty' | 'unavailable';
 }
 
+/** Сессия для панели (#026). */
+export interface SessionsRowDto {
+  readonly id: string;
+  readonly title: string;
+  readonly updatedAt: string;
+  readonly active: boolean;
+  readonly actions?: readonly ('rename' | 'stop' | 'delete')[];
+}
+
+/** Группа сессий для панели (#026). */
+export interface SessionsGroupDto {
+  readonly workspaceName: string;
+  readonly sessions: readonly SessionsRowDto[];
+  readonly activeId: string | null;
+  readonly error?: string;
+}
+
 /** Сообщения WebView → extension. */
 export type WebviewMessage =
   | { readonly kind: 'ready' }
@@ -105,7 +122,11 @@ export type WebviewMessage =
   | { readonly kind: 'draftChanged'; readonly text: string }
   | { readonly kind: 'openNewSession' }
   | { readonly kind: 'retryChat' }
-  | { readonly kind: 'settingsApply'; readonly values: Readonly<Record<string, unknown>> };
+  | { readonly kind: 'settingsApply'; readonly values: Readonly<Record<string, unknown>> }
+  | { readonly kind: 'sessionsSelect'; readonly id: string }
+  | { readonly kind: 'sessionsAction'; readonly id: string; readonly action: 'rename' | 'stop' | 'delete' }
+  | { readonly kind: 'sessionsRefresh' }
+  | { readonly kind: 'sessionsClose' };
 
 /** Типы сообщений WebView → extension (для проверки паритета с webview/). */
 export const WEBVIEW_MESSAGE_TYPES = [
@@ -119,7 +140,11 @@ export const WEBVIEW_MESSAGE_TYPES = [
   'draftChanged',
   'openNewSession',
   'retryChat',
-  'settingsApply'
+  'settingsApply',
+  'sessionsSelect',
+  'sessionsAction',
+  'sessionsRefresh',
+  'sessionsClose'
 ] as const;
 
 /** Статус потока ответа в панели. */
@@ -160,7 +185,8 @@ export const EXTENSION_MESSAGE_TYPES = [
   'chatSession',
   'composerDraft',
   'replaceFeed',
-  'settingsOpen'
+  'settingsOpen',
+  'sessionsOpen'
 ] as const;
 
 /** Сообщения extension → WebView. */
@@ -183,7 +209,8 @@ export type ExtensionMessage =
   | { readonly type: 'chatSession'; readonly session: ChatSessionDto }
   | { readonly type: 'composerDraft'; readonly text: string }
   | { readonly type: 'replaceFeed'; readonly records: readonly FeedRecordDto[] }
-  | { readonly type: 'settingsOpen'; readonly values: Readonly<Record<string, unknown>> };
+  | { readonly type: 'settingsOpen'; readonly values: Readonly<Record<string, unknown>> }
+  | { readonly type: 'sessionsOpen'; readonly group: SessionsGroupDto };
 
 /**
  * Разбирает сообщение из WebView. Возвращает `null`, если сообщение не по
@@ -234,6 +261,24 @@ export function parseWebviewMessage(raw: unknown): WebviewMessage | null {
   }
   if (type === 'retryChat') {
     return { kind: 'retryChat' };
+  }
+  if (type === 'sessionsSelect') {
+    const id = typeof record['id'] === 'string' ? record['id'] : '';
+    return id === '' ? null : { kind: 'sessionsSelect', id };
+  }
+  if (type === 'sessionsAction') {
+    const id = typeof record['id'] === 'string' ? record['id'] : '';
+    const action = record['action'];
+    if (id === '' || (action !== 'rename' && action !== 'stop' && action !== 'delete')) {
+      return null;
+    }
+    return { kind: 'sessionsAction', id, action };
+  }
+  if (type === 'sessionsRefresh') {
+    return { kind: 'sessionsRefresh' };
+  }
+  if (type === 'sessionsClose') {
+    return { kind: 'sessionsClose' };
   }
   if (type === 'settingsApply') {
     const values = record['values'];
@@ -466,7 +511,11 @@ export class ChatSession {
       message.kind === 'draftChanged' ||
       message.kind === 'openNewSession' ||
       message.kind === 'retryChat' ||
-      message.kind === 'settingsApply'
+      message.kind === 'settingsApply' ||
+      message.kind === 'sessionsSelect' ||
+      message.kind === 'sessionsAction' ||
+      message.kind === 'sessionsRefresh' ||
+      message.kind === 'sessionsClose'
     ) {
       return [];
     }

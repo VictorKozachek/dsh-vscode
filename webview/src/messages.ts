@@ -73,7 +73,11 @@ export const WEBVIEW_MESSAGE_TYPES = [
   'draftChanged',
   'openNewSession',
   'retryChat',
-  'settingsApply'
+  'settingsApply',
+  'sessionsSelect',
+  'sessionsAction',
+  'sessionsRefresh',
+  'sessionsClose'
 ] as const;
 
 /** Сообщения extension host → WebView. */
@@ -96,7 +100,8 @@ export const EXTENSION_MESSAGE_TYPES = [
   'chatSession',
   'composerDraft',
   'replaceFeed',
-  'settingsOpen'
+  'settingsOpen',
+  'sessionsOpen'
 ] as const;
 
 /** Статус потока ответа. */
@@ -139,6 +144,20 @@ export interface ChatPanelState {
   readonly locale: 'ru' | 'en';
 }
 
+export interface SessionsRowDto {
+  readonly id: string;
+  readonly title: string;
+  readonly updatedAt: string;
+  readonly active: boolean;
+  readonly actions?: readonly ('rename' | 'stop' | 'delete')[];
+}
+export interface SessionsGroupDto {
+  readonly workspaceName: string;
+  readonly sessions: readonly SessionsRowDto[];
+  readonly activeId: string | null;
+  readonly error?: string;
+}
+
 /** Сообщение из WebView в extension host. */
 export type WebviewToExtension =
   | { readonly type: 'ready' }
@@ -151,7 +170,11 @@ export type WebviewToExtension =
   | { readonly type: 'draftChanged'; readonly text: string }
   | { readonly type: 'openNewSession' }
   | { readonly type: 'retryChat' }
-  | { readonly type: 'settingsApply'; readonly values: Readonly<Record<string, unknown>> };
+  | { readonly type: 'settingsApply'; readonly values: Readonly<Record<string, unknown>> }
+  | { readonly type: 'sessionsSelect'; readonly id: string }
+  | { readonly type: 'sessionsAction'; readonly id: string; readonly action: 'rename' | 'stop' | 'delete' }
+  | { readonly type: 'sessionsRefresh' }
+  | { readonly type: 'sessionsClose' };
 
 /** Сообщение из extension host в WebView. */
 export type ExtensionToWebview =
@@ -173,4 +196,5 @@ export type ExtensionToWebview =
   | { readonly type: 'chatSession'; readonly session: ChatSessionDto }
   | { readonly type: 'composerDraft'; readonly text: string }
   | { readonly type: 'replaceFeed'; readonly records: readonly FeedRecordDto[] }
-  | { readonly type: 'settingsOpen'; readonly values: Readonly<Record<string, unknown>> };
+  | { readonly type: 'settingsOpen'; readonly values: Readonly<Record<string, unknown>> }
+  | { readonly type: 'sessionsOpen'; readonly group: SessionsGroupDto };

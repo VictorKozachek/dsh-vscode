@@ -20,6 +20,7 @@ import type {
   ApprovalDispatchPort,
   ChatSessionDispatchPort,
   NewSessionDispatchPort,
+  SessionsDispatchPort,
   SettingsDispatchPort
 } from './chatDispatch';
 import {
@@ -56,6 +57,8 @@ export interface ChatViewProviderOptions {
   readonly chatSession?: ChatSessionDispatchPort | undefined;
   /** Экран настроек dsh.* (#013). */
   readonly settings?: SettingsDispatchPort | undefined;
+  /** Панель сессий (#026). */
+  readonly sessions?: SessionsDispatchPort | undefined;
 }
 
 const MAX_MESSAGES = 200;
@@ -205,7 +208,8 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
       newSession: this.#options.newSession,
       approvals: this.#approvals,
       chatSession: this.#chatSession,
-      settings: this.#options.settings
+      settings: this.#options.settings,
+      sessions: this.#options.sessions
     });
   }
 

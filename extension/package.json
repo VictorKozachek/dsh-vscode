@@ -168,6 +168,11 @@
         "command": "dsh.reportDiagnostics",
         "title": "Report Diagnostics",
         "category": "DSH"
+      },
+      {
+        "command": "dsh.sessions.openPanel",
+        "title": "Open Sessions Panel",
+        "category": "DSH"
       }
     ],
     "configuration": {

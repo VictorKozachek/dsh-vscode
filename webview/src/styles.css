@@ -566,3 +566,94 @@ body {
   outline: 1px solid var(--vscode-focusBorder);
   outline-offset: 1px;
 }
+
+/* --- Sessions list (#026) ------------------------------------------------ */
+.dsh-sessions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  color: var(--vscode-foreground);
+}
+.dsh-sessions__header {
+  position: sticky;
+  top: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 4px;
+  background: var(--vscode-sideBar-background);
+  border-bottom: 1px solid var(--vscode-panel-border);
+  font-size: 0.95em;
+}
+.dsh-sessions__count {
+  color: var(--vscode-descriptionForeground);
+}
+.dsh-sessions__search {
+  padding: 4px 6px;
+  border: 1px solid var(--vscode-input-border, transparent);
+  border-radius: 3px;
+  color: var(--vscode-input-foreground);
+  background: var(--vscode-input-background);
+}
+.dsh-sessions__list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 360px;
+  overflow: auto;
+}
+.dsh-sessions__row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.dsh-sessions__row:hover,
+.dsh-sessions__row:focus-visible {
+  background: var(--vscode-list-hoverBackground);
+  outline: 1px solid var(--vscode-focusBorder);
+}
+.dsh-sessions__row--active {
+  background: var(--vscode-list-activeSelectionBackground);
+  color: var(--vscode-list-activeSelectionForeground);
+}
+.dsh-sessions__title {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dsh-sessions__badge {
+  font-size: 0.75em;
+  padding: 1px 6px;
+  border-radius: 8px;
+  background: var(--vscode-badge-background);
+  color: var(--vscode-badge-foreground);
+}
+.dsh-sessions__time {
+  color: var(--vscode-descriptionForeground);
+  font-size: 0.85em;
+}
+.dsh-sessions__row--active .dsh-sessions__time {
+  color: inherit;
+}
+.dsh-sessions__actions {
+  display: flex;
+  gap: 2px;
+  opacity: 0;
+}
+.dsh-sessions__row:hover .dsh-sessions__actions,
+.dsh-sessions__row:focus-within .dsh-sessions__actions {
+  opacity: 1;
+}
+.dsh-sessions__empty {
+  padding: 12px;
+  color: var(--vscode-descriptionForeground);
+  text-align: center;
+}
+.dsh-sessions__error {
+  color: var(--vscode-errorForeground, #f48771);
+}

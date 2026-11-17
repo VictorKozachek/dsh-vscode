@@ -38,6 +38,7 @@ const extraCommands = {
   'dsh.sessions.rename': 'DSH: Rename Session',
   'dsh.sessions.delete': 'DSH: Delete Session',
   'dsh.sessions.openTranscript': 'DSH: Open Transcript',
+  'dsh.sessions.openPanel': 'DSH: Open Sessions Panel',
   // #012: выбор primary в multi-root.
   'dsh.choosePrimaryWorkspace': 'DSH: Choose Primary Workspace',
   // #010: откат последней правки DiffService.
