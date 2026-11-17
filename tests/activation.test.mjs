@@ -409,6 +409,7 @@ test('активация: все команды каркаса зарегист�
     'dsh.sessions.resume',
     'dsh.sessions.select',
     'dsh.sessions.stop',
+    'dsh.setupRuntime',
     'dsh.showContextInspector',
     'dsh.stopAgent',
     'dsh.switchWorkspace'
