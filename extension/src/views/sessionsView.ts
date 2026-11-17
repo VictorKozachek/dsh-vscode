@@ -12,6 +12,7 @@ import * as vscode from 'vscode';
 import type { SessionManager } from '../sessions/sessionManager';
 import { SessionsController } from './sessionsController';
 import { SessionManagerSource } from './sessionsSource';
+import type { DshSessionSummary } from '@dsh-vscode/protocol';
 import { buildSessionsNodes, type SessionsNode } from './sessionsNodes';
 import type { SessionsViewState } from './sessionsModel';
 
@@ -31,6 +32,34 @@ export const SESSIONS_COMMANDS = {
 export interface SessionsViewOptions {
   readonly getManager: () => SessionManager | null;
   readonly log: (line: string) => void;
+  /** Исторические сессии из хранилища DSH (#025). */
+  readonly getStoredSessions?: (() => Promise<readonly DshSessionSummary[]>) | undefined;
+  /** Открыть read-only историю сессии из хранилища (#025). */
+  readonly openTranscript?: ((sessionId: string) => Promise<void>) | undefined;
+}
+
+const HISTORY_SCHEME = 'dsh-session-history';
+const historyTexts = new Map<string, string>();
+let historyEmitter: vscode.EventEmitter<vscode.Uri> | undefined;
+
+class SessionHistoryProvider implements vscode.TextDocumentContentProvider {
+  readonly onDidChange = (listener: (uri: vscode.Uri) => void): vscode.Disposable => {
+    historyEmitter ??= new vscode.EventEmitter<vscode.Uri>();
+    return historyEmitter.event(listener);
+  };
+  provideTextDocumentContent(uri: vscode.Uri): string {
+    return historyTexts.get(uri.path.replace(/^\//, '')) ?? '';
+  }
+}
+
+/** Открыть историю сессии как read-only virtual document. */
+export async function openSessionHistory(sessionId: string, text: string): Promise<void> {
+  historyTexts.set(sessionId, text);
+  historyEmitter?.fire(vscode.Uri.parse(`${HISTORY_SCHEME}:/${sessionId}`));
+  const document = await vscode.workspace.openTextDocument(
+    vscode.Uri.parse(`${HISTORY_SCHEME}:/${sessionId}`)
+  );
+  await vscode.window.showTextDocument(document, { preview: false });
 }
 
 type TreeNode = SessionsNode;
@@ -128,7 +157,18 @@ export function registerSessionsView(
     showCollapseAll: false
   });
 
-  const source = new SessionManagerSource(options.getManager);
+  context.subscriptions.push(
+    vscode.workspace.registerTextDocumentContentProvider(
+      HISTORY_SCHEME,
+      new SessionHistoryProvider()
+    )
+  );
+  const source = new SessionManagerSource(options.getManager, {
+    ...(options.getStoredSessions === undefined
+      ? {}
+      : { getStoredSessions: options.getStoredSessions }),
+    ...(options.openTranscript === undefined ? {} : { openTranscript: options.openTranscript })
+  });
   notifyManagerChanged = () => {
     source.refreshManager();
   };

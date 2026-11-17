@@ -160,6 +160,14 @@ export class SessionsController {
       await this.#source.resume(sessionId);
       await this.refresh();
     } catch (error) {
+      if (this.#source.openTranscript !== undefined) {
+        try {
+          await this.#source.openTranscript(sessionId);
+          return;
+        } catch {
+          // падаем в обычную ошибку ниже
+        }
+      }
       this.#fail(`не удалось переключить сессию: ${describeError(error)}`);
     }
   }

@@ -11,6 +11,7 @@ import type { DshSessionSummary } from '@dsh-vscode/protocol';
 
 import type { SessionManager, SessionSnapshot } from '../sessions/sessionManager';
 import type { SessionsSource } from './sessionsController';
+import { mergeSessionSources } from '../sessions/merge';
 
 const OFFLINE_SNAPSHOT: SessionSnapshot = {
   workspaceId: '',
@@ -24,6 +25,8 @@ const OFFLINE_SNAPSHOT: SessionSnapshot = {
 /** Источник панели поверх поздно подключаемого менеджера сессий. */
 export class SessionManagerSource implements SessionsSource {
   readonly #getManager: () => SessionManager | null;
+  readonly #getStoredSessions: (() => Promise<readonly DshSessionSummary[]>) | undefined;
+  readonly #openTranscript: ((sessionId: string) => Promise<void>) | undefined;
   readonly #listeners = new Map<
     'sessionChanged' | 'statusChanged',
     Map<(snapshot: SessionSnapshot) => void, { dispose(): void } | null>
@@ -31,9 +34,17 @@ export class SessionManagerSource implements SessionsSource {
   readonly #sourceListeners = new Set<() => void>();
   #manager: SessionManager | null;
 
-  constructor(getManager: () => SessionManager | null) {
+  constructor(
+    getManager: () => SessionManager | null,
+    options: {
+      readonly getStoredSessions?: (() => Promise<readonly DshSessionSummary[]>) | undefined;
+      readonly openTranscript?: ((sessionId: string) => Promise<void>) | undefined;
+    } = {}
+  ) {
     this.#getManager = getManager;
     this.#manager = getManager();
+    this.#getStoredSessions = options.getStoredSessions;
+    this.#openTranscript = options.openTranscript;
   }
 
   get manager(): SessionManager | null {
@@ -78,10 +89,17 @@ export class SessionManagerSource implements SessionsSource {
   }
 
   async list(): Promise<readonly DshSessionSummary[]> {
-    if (this.#manager === null) {
-      throw new Error('менеджер сессий не подключён: откройте воркспейс');
+    const acp = this.#manager === null ? [] : await this.#manager.list();
+    const stored = this.#getStoredSessions === undefined ? [] : await this.#getStoredSessions();
+    return mergeSessionSources(acp, stored, this.state.sessionId);
+  }
+
+  async openTranscript(sessionId: string): Promise<boolean> {
+    if (this.#openTranscript === undefined) {
+      return false;
     }
-    return this.#manager.list();
+    await this.#openTranscript(sessionId);
+    return true;
   }
 
   get state(): SessionSnapshot {

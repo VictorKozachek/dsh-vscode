@@ -92,3 +92,38 @@ test('create передаёт заголовок в менеджер; resume к�
   assert.deepEqual(manager.calls[1], ['resume', 's1']);
   controller.dispose();
 });
+
+test('источник сливает ACP и хранилище, fallback открывает транскрипт', async () => {
+  const manager = createManager([{ id: '1', workspaceId: 'ws', updatedAt: '2026-11-17T10:00:00.000Z', title: 'ACP' }]);
+  let opened = null;
+  const source = new SessionManagerSource(() => manager, {
+    getStoredSessions: async () => [
+      { id: '1', workspaceId: 'ws', updatedAt: '2026-11-17T09:00:00.000Z', title: 'Store', preset: 'cordis', status: 'paused' },
+      { id: '2', workspaceId: 'ws', updatedAt: '2026-11-17T08:00:00.000Z', title: 'History', status: 'paused' }
+    ],
+    openTranscript: async (id) => {
+      opened = id;
+    }
+  });
+  const states = [];
+  const controller = new SessionsController({
+    source,
+    view: { render: (state) => states.push(state) },
+    schedule: () => ({}),
+    cancel: () => undefined
+  });
+  await controller.refresh();
+  const ready = states.at(-1);
+  assert.equal(ready.kind, 'ready');
+  const ids = ready.groups.flatMap((group) => group.items.map((item) => item.id));
+  assert.deepEqual(ids.sort(), ['1', '2']);
+  assert.equal(ids.filter((id) => id === '1').length, 1, 'без дублей');
+
+  // ACP resume падает для исторической сессии — открывается транскрипт.
+  manager.resume = async () => {
+    throw new Error('not in ACP');
+  };
+  await controller.select('2');
+  assert.equal(opened, '2');
+  controller.dispose();
+});
