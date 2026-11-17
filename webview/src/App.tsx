@@ -183,8 +183,10 @@ export function App(): ReactElement {
               draftRef.current
             );
             activeSessionRef.current = nextId;
-            draftRef.current = next;
-            setDraft(next);
+            // id сессии не должен оказаться текстом composer (#027).
+            const safeDraft = /^session-[0-9a-f-]{8,}$/i.test(next.trim()) ? '' : next;
+            draftRef.current = safeDraft;
+            setDraft(safeDraft);
           }
           setSession(message.session);
           break;
