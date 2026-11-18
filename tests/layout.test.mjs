@@ -30,7 +30,7 @@ function ports({ execute, answer } = {}) {
   };
 }
 
-test('moveDshToRight: первая доступная команда → moved', async () => {
+test('moveDshToRight: команда + verify → moved', async () => {
   const used = [];
   const p = ports({
     execute: (command) => {
@@ -41,9 +41,22 @@ test('moveDshToRight: первая доступная команда → moved',
       throw new Error('not found');
     }
   });
+  p.verifyMoved = () => true;
   assert.equal(await moveDshToRight(p), 'moved');
   assert.deepEqual(used, [MOVE_RIGHT_COMMANDS[0].command, MOVE_RIGHT_COMMANDS[1].command]);
   assert.equal(p.messages.length, 0);
+});
+
+test('moveDshToRight: команда резолвится, но положение не подтверждено → manual', async () => {
+  const p = ports({ execute: () => undefined });
+  p.verifyMoved = () => false;
+  assert.equal(await moveDshToRight(p), 'manual');
+  assert.ok(p.messages.some(({ message }) => /Перетащите иконку DSH/.test(message)));
+});
+
+test('moveDshToRight: без verify не объявляет moved (защита от false-positive)', async () => {
+  const p = ports({ execute: () => undefined });
+  assert.equal(await moveDshToRight(p), 'manual');
 });
 
 test('moveDshToRight: все команды недоступны → инструкция (fallback)', async () => {
@@ -77,6 +90,14 @@ test('showLayoutHint: одноразовая подсказка, «Больше 
   const second = ports({ answer: 'Как?' });
   assert.equal(await showLayoutHint(second, storage), 'skipped');
   assert.equal(second.messages.length, 0);
+
+  const dismissed = new Map();
+  const dismissStorage = { get: (k) => dismissed.get(k), set: async (k, v) => dismissed.set(k, v) };
+  const first = ports({ answer: undefined });
+  assert.equal(await showLayoutHint(first, dismissStorage), 'shown');
+  assert.equal(dismissed.get(LAYOUT_HINT_KEY), true, 'dismiss тоже помечает подсказку');
+  const again = ports({ answer: undefined });
+  assert.equal(await showLayoutHint(again, dismissStorage), 'skipped');
 });
 
 test('showLayoutHint: «Как?» показывает инструкцию через fallback', async () => {
@@ -86,5 +107,5 @@ test('showLayoutHint: «Как?» показывает инструкцию че
   await showLayoutHint(p, storage);
   assert.ok(p.commands.some(([command]) => command.includes('move')));
   assert.ok(p.messages.some(({ message }) => /Перетащите иконку DSH/.test(message)));
-  assert.equal(stored.has(LAYOUT_HINT_KEY), false);
+  assert.equal(stored.get(LAYOUT_HINT_KEY), true, 'подсказка помечена после первого показа');
 });

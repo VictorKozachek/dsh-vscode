@@ -14,7 +14,6 @@ export const MOVE_RIGHT_COMMANDS: readonly {
 }[] = [
   { command: 'workbench.action.moveViewToSecondarySideBar', args: ['dsh.sessions'] },
   { command: 'workbench.action.moveView', args: ['dsh.sessions'] },
-  { command: 'workbench.action.movePanelToSecondarySideBar', args: [] },
   { command: 'workbench.action.moveFocusedView', args: ['secondarySidebar'] }
 ];
 
@@ -27,6 +26,12 @@ export interface LayoutPorts {
     ...actions: string[]
   ) => PromiseLike<string | undefined> | string | undefined;
   readonly log?: ((line: string) => void) | undefined;
+  /**
+   * Проверка, что DSH действительно оказался справа. VS Code не даёт API
+   * «где контейнер», поэтому без verify команда не объявляет moved
+   * (false-positive запрещён).
+   */
+  readonly verifyMoved?: (() => Promise<boolean> | boolean) | undefined;
 }
 
 const MANUAL_INSTRUCTION =
@@ -37,8 +42,13 @@ export async function moveDshToRight(ports: LayoutPorts): Promise<MoveResult> {
   for (const candidate of MOVE_RIGHT_COMMANDS) {
     try {
       await ports.executeCommand(candidate.command, ...candidate.args);
-      ports.log?.(`layout: ${candidate.command} выполнен`);
-      return 'moved';
+      if (ports.verifyMoved !== undefined && (await ports.verifyMoved())) {
+        ports.log?.(`layout: ${candidate.command} выполнен, DSH справа`);
+        return 'moved';
+      }
+      ports.log?.(
+        `layout: ${candidate.command} резолвился, но положение DSH не подтверждено`
+      );
     } catch (error) {
       ports.log?.(
         `layout: ${candidate.command} недоступен (${error instanceof Error ? error.message : String(error)})`
@@ -79,10 +89,8 @@ export async function showLayoutHint(
     'Как?',
     'Больше не показывать'
   );
-  if (answer === 'Больше не показывать') {
-    await storage.set(LAYOUT_HINT_KEY, true);
-    return 'shown';
-  }
+  // Подсказка одноразовая независимо от ответа (dismiss тоже считается).
+  await storage.set(LAYOUT_HINT_KEY, true);
   if (answer === 'Как?') {
     await moveDshToRight(ports);
   }
