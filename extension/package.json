@@ -168,6 +168,11 @@
         "command": "dsh.reportDiagnostics",
         "title": "Report Diagnostics",
         "category": "DSH"
+      },
+      {
+        "command": "dsh.openRight",
+        "title": "Открыть справа",
+        "category": "DSH"
       }
     ],
     "configuration": {
@@ -327,7 +332,8 @@
           "when": "view == dsh.sessions && viewItem =~ /^dshSession/",
           "group": "9_danger@1"
         }
-      ]
+      ],
+      "commandPalette": []
     }
   },
   "scripts": {

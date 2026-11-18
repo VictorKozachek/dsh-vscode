@@ -28,6 +28,12 @@ import {
 } from './views/contextInspectorView';
 import { buildContextInspector } from './views/contextInspector';
 import { registerKanban, type KanbanProvider } from './views/kanbanView';
+import {
+  focusDsh,
+  moveDshToRight,
+  showLayoutHint,
+  type LayoutPorts
+} from './views/layout';
 import { createVscodeTerminalSession } from './terminal/vscodeTerminal';
 import { collectWorkspaceDiagnostics } from './diagnostics/vscodeDiagnostics';
 import type { ContextPack } from './context/contextLoader';
@@ -56,7 +62,8 @@ export const COMMAND_IDS = {
   reportDiagnostics: 'dsh.reportDiagnostics',
   resumeLastSession: 'dsh.resumeLastSession',
   openSettings: 'dsh.openSettings',
-  choosePrimaryWorkspace: 'dsh.choosePrimaryWorkspace'
+  choosePrimaryWorkspace: 'dsh.choosePrimaryWorkspace',
+  openRight: 'dsh.openRight'
 } as const;
 
 export type CommandId = (typeof COMMAND_IDS)[keyof typeof COMMAND_IDS];
@@ -71,7 +78,8 @@ const COMMAND_TITLES: Readonly<Record<CommandId, string>> = {
   [COMMAND_IDS.reportDiagnostics]: 'DSH: Report Diagnostics',
   [COMMAND_IDS.resumeLastSession]: 'DSH: Resume Last Session',
   [COMMAND_IDS.openSettings]: 'DSH: Open Settings',
-  [COMMAND_IDS.choosePrimaryWorkspace]: 'DSH: Choose Primary Workspace'
+  [COMMAND_IDS.choosePrimaryWorkspace]: 'DSH: Choose Primary Workspace',
+  [COMMAND_IDS.openRight]: 'DSH: Открыть справа'
 };
 
 let statusBarItem: vscode.StatusBarItem | undefined;
@@ -397,12 +405,24 @@ export function activate(context: vscode.ExtensionContext): void {
   );
 
   void refreshWorkspaceIdentity();
+  void showLayoutHint(layoutPorts(), {
+    get: (key) => context.globalState?.get<boolean>(key),
+    set: async (key, value) => {
+      await context.globalState?.update(key, value);
+    }
+  });
   context.subscriptions.push(
     vscode.workspace.onDidChangeWorkspaceFolders(() => {
       // До перерезолва показываем имя из новых папок, не старое.
       activeWorkspace = null;
       updateStatusBar();
       void refreshWorkspaceIdentity();
+  void showLayoutHint(layoutPorts(), {
+    get: (key) => context.globalState?.get<boolean>(key),
+    set: async (key, value) => {
+      await context.globalState?.update(key, value);
+    }
+  });
       log.appendLine(`воркспейс сменился: ${workspaceName()}`);
     })
   );
@@ -619,7 +639,24 @@ function maybeWarnRemoteRuntime(): void {
   }
 }
 
+function layoutPorts(): LayoutPorts {
+  return {
+    executeCommand: (command, ...args) =>
+      vscode.commands.executeCommand(command, ...args) as Promise<unknown>,
+    showInformationMessage: (message, ...actions) =>
+      vscode.window.showInformationMessage(message, ...actions),
+    log: (line) => outputChannel?.appendLine(line)
+  };
+}
+
 async function runCommand(command: CommandId): Promise<void> {
+  if (command === COMMAND_IDS.openRight) {
+    // Фокус на DSH + попытка перенести вправо; если VS Code не даёт —
+    // moveDshToRight покажет инструкцию «перетащите иконку DSH вправо».
+    await focusDsh(layoutPorts());
+    await moveDshToRight(layoutPorts());
+    return;
+  }
   if (command === COMMAND_IDS.openTaskBoard) {
     await kanbanProvider?.refresh();
     try {

@@ -46,7 +46,9 @@ const extraCommands = {
   'dsh.kanban.refresh': 'DSH: Refresh Kanban',
   'dsh.kanban.openCard': 'DSH: Open Kanban Card',
   // #015: отправка диагностики агенту.
-  'dsh.reportDiagnostics': 'DSH: Report Diagnostics'
+  'dsh.reportDiagnostics': 'DSH: Report Diagnostics',
+  // #033: перенос DSH в правую панель/фокус.
+  'dsh.openRight': 'DSH: Открыть справа'
 };
 
 /** Настройки из §9 спецификации: ключ → тип и значение по умолчанию. */
