@@ -1,0 +1,229 @@
+/**
+ * Большой чат в области редактора (#032): WebviewPanel переиспользует тот же
+ * UI/контракт, что и сайдбар (#005/#008/#024), и один ChatController.
+ */
+
+import { randomBytes } from 'node:crypto';
+
+import * as vscode from 'vscode';
+
+import type { ChatController } from './chatEvents';
+import { dispatchWebviewMessage } from './chatDispatch';
+import type {
+  ApprovalDispatchPort,
+  ChatSessionDispatchPort,
+  NewSessionDispatchPort,
+  SettingsDispatchPort
+} from './chatDispatch';
+import {
+  ChatSession,
+  buildChatViewHtml,
+  parseWebviewMessage,
+  type ChatPanelStateDto,
+  type ExtensionMessage
+} from './chatHtml';
+
+export const CHAT_EDITOR_VIEW_TYPE = 'dsh.chatEditor';
+
+export { shouldOpenEditorPanel, type ChatEditorOpenMode } from './chatEditorSettings';
+
+export interface ChatEditorOptions {
+  readonly extensionUri: vscode.Uri;
+  readonly state: () => Omit<ChatPanelStateDto, 'status'>;
+  readonly log?: ((line: string) => void) | undefined;
+  readonly chat?: ChatController | undefined;
+  readonly newSession?: NewSessionDispatchPort | undefined;
+  readonly approvals?: ApprovalDispatchPort | undefined;
+  readonly chatSession?: ChatSessionDispatchPort | undefined;
+  readonly settings?: SettingsDispatchPort | undefined;
+  readonly echo?: ((text: string, locale: 'ru' | 'en') => string) | undefined;
+}
+
+interface PanelState {
+  readonly sessionId: string | null;
+}
+
+/** Управляет единственной панелью редактора (не десятком). */
+export class ChatEditorController implements vscode.Disposable {
+  readonly #options: ChatEditorOptions;
+  readonly #session: ChatSession;
+  #chat: ChatController | undefined;
+  #newSession: NewSessionDispatchPort | undefined;
+  #approvals: ApprovalDispatchPort | undefined;
+  #chatSession: ChatSessionDispatchPort | undefined;
+  #settings: SettingsDispatchPort | undefined;
+  #panel: vscode.WebviewPanel | undefined;
+  #state: PanelState = { sessionId: null };
+  #lastTitle: string | null = null;
+  #disposed = false;
+
+  constructor(options: ChatEditorOptions) {
+    this.#options = options;
+    this.#session = new ChatSession({ echo: options.echo });
+    this.setPorts({
+      chat: options.chat,
+      newSession: options.newSession,
+      approvals: options.approvals,
+      chatSession: options.chatSession,
+      settings: options.settings
+    });
+  }
+
+  /** Подключить/сменить компоненты активного рантайма (как у сайдбара). */
+  setPorts(ports: {
+    readonly chat?: ChatController | undefined;
+    readonly newSession?: NewSessionDispatchPort | undefined;
+    readonly approvals?: ApprovalDispatchPort | undefined;
+    readonly chatSession?: ChatSessionDispatchPort | undefined;
+    readonly settings?: SettingsDispatchPort | undefined;
+  }): void {
+    this.#chat = ports.chat;
+    this.#newSession = ports.newSession;
+    this.#approvals = ports.approvals;
+    this.#chatSession = ports.chatSession;
+    this.#settings = ports.settings;
+    this.#syncChat();
+  }
+
+  get panel(): vscode.WebviewPanel | undefined {
+    return this.#panel;
+  }
+
+  get sessionId(): string | null {
+    return this.#state.sessionId;
+  }
+
+  /** Открыть/показать панель, при необходимости с колонкой. */
+  async open(column: vscode.ViewColumn = vscode.ViewColumn.Active): Promise<vscode.WebviewPanel> {
+    if (this.#panel !== undefined) {
+      this.#panel.reveal(column);
+      this.#panel.webview.html = await this.#renderHtml(this.#panel.webview);
+      this.#syncChat();
+      return this.#panel;
+    }
+    const panel = vscode.window.createWebviewPanel(
+      CHAT_EDITOR_VIEW_TYPE,
+      this.#lastTitle ?? 'DSH Chat',
+      column,
+      {
+        enableScripts: true,
+        retainContextWhenHidden: true,
+        localResourceRoots: [this.#distUri()]
+      }
+    );
+    this.#attach(panel);
+    return panel;
+  }
+
+  /** Сообщение из общего ChatController → в панель (broadcast). */
+  async post(message: ExtensionMessage): Promise<void> {
+    if (message.type === 'chatSession') {
+      const title = message.session.title;
+      this.#state = { sessionId: message.session.sessionId };
+      if (typeof title === 'string' && title !== '') {
+        this.#lastTitle = title;
+        if (this.#panel !== undefined) {
+          this.#panel.title = title;
+        }
+      }
+      this.#panel?.webview.postMessage(message);
+      return;
+    }
+    await this.#panel?.webview.postMessage(message);
+  }
+
+  /** Восстановление после reload окна. */
+  async restore(panel: vscode.WebviewPanel, state: unknown): Promise<void> {
+    if (this.#panel !== undefined && this.#panel !== panel) {
+      this.#panel.dispose();
+    }
+    const restored = (state ?? {}) as Partial<PanelState>;
+    this.#state = { sessionId: typeof restored.sessionId === 'string' ? restored.sessionId : null };
+    panel.webview.options = {
+      enableScripts: true,
+      localResourceRoots: [this.#distUri()]
+    };
+    this.#attach(panel);
+  }
+
+  dispose(): void {
+    this.#disposed = true;
+    this.#panel?.dispose();
+    this.#panel = undefined;
+  }
+
+  #distUri(): vscode.Uri {
+    return vscode.Uri.joinPath(this.#options.extensionUri, 'dist', 'webview');
+  }
+
+  #attach(panel: vscode.WebviewPanel): void {
+    this.#panel = panel;
+    this.#options.log?.('чат: панель редактора открыта');
+    void this.#renderHtml(panel.webview).then((html) => {
+      panel.webview.html = html;
+      this.#syncChat();
+    });
+    panel.onDidDispose(() => {
+      if (this.#panel === panel) {
+        this.#panel = undefined;
+        this.#options.log?.('чат: панель редактора закрыта');
+      }
+    });
+    panel.webview.onDidReceiveMessage((raw: unknown) => {
+      void this.#handleMessage(raw);
+    });
+  }
+
+  #syncChat(): void {
+    this.#chat?.syncNow();
+  }
+
+  async #renderHtml(webview: vscode.Webview): Promise<string> {
+    const nonce = randomBytes(16).toString('base64');
+    const indexUri = vscode.Uri.joinPath(this.#distUri(), 'index.html');
+    return buildChatViewHtml({
+      cspSource: webview.cspSource,
+      nonce,
+      locale: this.#options.state().locale,
+      readIndexHtml: async () => {
+        try {
+          const content = await vscode.workspace.fs.readFile(indexUri);
+          return new TextDecoder().decode(content);
+        } catch (error) {
+          this.#options.log?.(
+            `чат: webview/dist не загружен (${error instanceof Error ? error.message : String(error)})`
+          );
+          return null;
+        }
+      },
+      toWebviewUri: (relative) =>
+        webview.asWebviewUri(vscode.Uri.joinPath(this.#distUri(), relative.replace(/^\.?\//, ''))).toString()
+    });
+  }
+
+  async #handleMessage(raw: unknown): Promise<void> {
+    if (this.#disposed) {
+      return;
+    }
+    const message = parseWebviewMessage(raw);
+    if (message === null) {
+      return;
+    }
+    await dispatchWebviewMessage(message, {
+      chat: this.#chat,
+      session: this.#session,
+      state: () => this.#options.state(),
+      post: (outgoing) => {
+        void this.post(outgoing);
+      },
+      log: this.#options.log,
+      newSession: this.#newSession,
+      approvals: this.#approvals,
+      chatSession: this.#chatSession,
+      settings: this.#settings
+    });
+    if (message.kind === 'ready') {
+      this.#syncChat();
+    }
+  }
+}

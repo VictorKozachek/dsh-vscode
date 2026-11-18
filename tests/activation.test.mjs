@@ -91,6 +91,7 @@ function createFakeVscode({ settings = {} } = {}) {
       }
     },
     env: { language: 'ru' },
+    ViewColumn: { Active: -1, One: 1, Two: 2 },
     window: {
       createStatusBarItem(id, alignment, priority) {
         const item = {
@@ -168,6 +169,45 @@ function createFakeVscode({ settings = {} } = {}) {
       async showInputBox() {
         return undefined;
       },
+      createWebviewPanel(viewType, title, column, options) {
+        const panel = {
+          viewType,
+          title,
+          column,
+          options,
+          webview: {
+            options: {},
+            html: '',
+            cspSource: 'vscode-resource:',
+            asWebviewUri: (uri) => uri,
+            postMessage: async (message) => {
+              state.panelMessages ??= [];
+              state.panelMessages.push(message);
+              return true;
+            },
+            onDidReceiveMessage(listener) {
+              panel.webview.listener = listener;
+              return { dispose() {} };
+            }
+          },
+          reveal() {},
+          onDidDispose(listener) {
+            panel.disposeListener = listener;
+            return { dispose() {} };
+          },
+          dispose() {
+            panel.disposed = true;
+          }
+        };
+        state.webviewPanels ??= [];
+        state.webviewPanels.push(panel);
+        return panel;
+      },
+      registerWebviewPanelSerializer(viewType, serializer) {
+        state.panelSerializers ??= new Map();
+        state.panelSerializers.set(viewType, serializer);
+        return { dispose() {} };
+      }
     },
     commands: {
       registerCommand(id, handler) {
@@ -394,6 +434,7 @@ test('активация: все команды каркаса зарегист�
     'dsh.kanban.openCard',
     'dsh.kanban.refresh',
     'dsh.newSession',
+    'dsh.openChat',
     'dsh.openSettings',
     'dsh.openTaskBoard',
     'dsh.pruneWorkspaces',
@@ -910,4 +951,24 @@ test('Kanban: watcher с debounce обновляет колонки после �
   );
   await extension.deactivate();
   await rm(workspace, { recursive: true, force: true });
+});
+
+
+test('чат-панель: команда открывает одну WebviewPanel и не плодит вкладки', async () => {
+  const { fake, state } = createFakeVscode();
+  const extension = loadExtensionWithFakeVscode(fake);
+  extension.activate({
+    subscriptions: [],
+    extensionUri: { path: '/ext', fsPath: '/ext', toString: () => 'file:///ext' },
+    globalState: { get: () => undefined, update: async () => undefined }
+  });
+  await tick();
+  await state.commands.get('dsh.openChat')();
+  await tick();
+  assert.equal(state.webviewPanels.length, 1);
+  assert.equal(state.webviewPanels[0].viewType, 'dsh.chatEditor');
+  await state.commands.get('dsh.openChat')();
+  await tick();
+  assert.equal(state.webviewPanels.length, 1, 'панель переиспользуется');
+  assert.ok(state.panelSerializers.has('dsh.chatEditor'), 'сериализатор зарегистрирован');
 });

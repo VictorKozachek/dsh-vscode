@@ -58,6 +58,11 @@
     },
     "commands": [
       {
+        "command": "dsh.openChat",
+        "title": "Open Chat",
+        "category": "DSH"
+      },
+      {
         "command": "dsh.newSession",
         "title": "New Session",
         "category": "DSH"
@@ -273,6 +278,16 @@
           },
           "default": [],
           "description": "Дополнительные модели профиля для формы New Session."
+        },
+        "dsh.chat.editorOpen": {
+          "type": "string",
+          "enum": [
+            "onSessionSelect",
+            "always",
+            "manual"
+          ],
+          "default": "onSessionSelect",
+          "description": "Открывать большой чат в редакторе: при выборе сессии, всегда или вручную"
         }
       }
     },
@@ -299,6 +314,11 @@
           "command": "dsh.sessions.refresh",
           "when": "view == dsh.sessions",
           "group": "navigation@2"
+        },
+        {
+          "command": "dsh.openChat",
+          "when": "view == dsh.chat",
+          "group": "navigation"
         }
       ],
       "view/item/context": [

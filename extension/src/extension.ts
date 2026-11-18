@@ -6,6 +6,12 @@ import { PROTOCOL_VERSION } from '@dsh-vscode/protocol';
 import { ChatViewProvider } from './views/chatViewProvider';
 import { notifySessionsManagerChanged, registerSessionsView } from './views/sessionsView';
 import type { ChatPanelStateDto } from './views/chatHtml';
+import {
+  ChatEditorController,
+  CHAT_EDITOR_VIEW_TYPE,
+  shouldOpenEditorPanel,
+  type ChatEditorOpenMode
+} from './views/chatEditor';
 import { createSessionCommands, type SessionManager } from './sessions/sessionManager';
 import { NewSessionController } from './views/newSessionController';
 import {
@@ -56,7 +62,8 @@ export const COMMAND_IDS = {
   reportDiagnostics: 'dsh.reportDiagnostics',
   resumeLastSession: 'dsh.resumeLastSession',
   openSettings: 'dsh.openSettings',
-  choosePrimaryWorkspace: 'dsh.choosePrimaryWorkspace'
+  choosePrimaryWorkspace: 'dsh.choosePrimaryWorkspace',
+  openChat: 'dsh.openChat'
 } as const;
 
 export type CommandId = (typeof COMMAND_IDS)[keyof typeof COMMAND_IDS];
@@ -71,7 +78,8 @@ const COMMAND_TITLES: Readonly<Record<CommandId, string>> = {
   [COMMAND_IDS.reportDiagnostics]: 'DSH: Report Diagnostics',
   [COMMAND_IDS.resumeLastSession]: 'DSH: Resume Last Session',
   [COMMAND_IDS.openSettings]: 'DSH: Open Settings',
-  [COMMAND_IDS.choosePrimaryWorkspace]: 'DSH: Choose Primary Workspace'
+  [COMMAND_IDS.choosePrimaryWorkspace]: 'DSH: Choose Primary Workspace',
+  [COMMAND_IDS.openChat]: 'DSH: Open Chat'
 };
 
 let statusBarItem: vscode.StatusBarItem | undefined;
@@ -82,6 +90,7 @@ let activeWorkspace: ResolvedWorkspace | null = null;
 let activeRuntime: DshWorkspaceRuntime | undefined;
 let contextInspector: ContextInspectorProvider | undefined;
 let chatViewProvider: ChatViewProvider | undefined;
+let chatEditor: ChatEditorController | undefined;
 let kanbanProvider: KanbanProvider | undefined;
 
 /**
@@ -281,6 +290,8 @@ export function activate(context: vscode.ExtensionContext): void {
     },
     notifyCreated: (sessionId) => {
       void vscode.window.showInformationMessage(`DSH: сессия ${sessionId} создана.`);
+      // Новая сессия сразу открывается в большом чате (#032).
+      void chatEditor?.open(vscode.ViewColumn.Active);
     }
   });
 
@@ -310,6 +321,23 @@ export function activate(context: vscode.ExtensionContext): void {
     }
   });
   chatViewProvider = chatView;
+  chatEditor = new ChatEditorController({
+    extensionUri: context.extensionUri,
+    state: () => currentPanelState(),
+    log: (line) => log.appendLine(line),
+    echo: (text, locale) =>
+      locale === 'ru' ? `Эхо: ${text}` : `Echo: ${text}`
+  });
+  context.subscriptions.push(chatEditor);
+  if (typeof vscode.window.registerWebviewPanelSerializer === 'function') {
+    context.subscriptions.push(
+      vscode.window.registerWebviewPanelSerializer(CHAT_EDITOR_VIEW_TYPE, {
+        deserializeWebviewPanel: async (panel: vscode.WebviewPanel, state: unknown) => {
+          await chatEditor?.restore(panel, state);
+        }
+      })
+    );
+  }
   context.subscriptions.push(
     vscode.window.registerWebviewViewProvider(ChatViewProvider.viewType, chatView, {
       webviewOptions: { retainContextWhenHidden: true }
@@ -334,6 +362,7 @@ export function activate(context: vscode.ExtensionContext): void {
       chatView.setChat(undefined);
       chatView.setApprovals(undefined);
       chatView.setChatSession(undefined);
+      chatEditor?.setPorts({});
       setSessionManager(null);
       setDiffController(null);
       lastContextPack = undefined;
@@ -353,6 +382,18 @@ export function activate(context: vscode.ExtensionContext): void {
     updateStatusBarRuntime(runtime.acpRuntime.state);
     maybeWarnRemoteRuntime();
     chatView.setChat(runtime.chat);
+    chatEditor?.setPorts({
+      chat: runtime.chat,
+      approvals: {
+        resolve: (id, decision) => runtime.approvals.resolve(id, decision),
+        showDiff: (id) => runtime.approvals.showDiff(id)
+      },
+      chatSession: {
+        draftChanged: (text) => runtime.chat.setDraft(text),
+        openNewSession: () => runtime.chat.requestNewSession(),
+        retryChat: () => runtime.chat.retry()
+      }
+    });
     chatView.setApprovals({
       resolve: (id, decision) => runtime.approvals.resolve(id, decision),
       showDiff: (id) => runtime.approvals.showDiff(id)
@@ -380,7 +421,11 @@ export function activate(context: vscode.ExtensionContext): void {
       updateStatusBarRuntime(state);
       maybeWarnRemoteRuntime();
     },
-    postMessage: (message) => chatView.postMessage(message as ExtensionMessage),
+    postMessage: async (message) => {
+      const outgoing = message as ExtensionMessage;
+      await chatView.postMessage(outgoing);
+      await chatEditor?.post(outgoing);
+    },
     createDiffEditor: () => new VscodeDiffEditor(context),
     onRuntimeChange: (handle) => applyRuntimeHandle(handle)
   });
@@ -392,6 +437,14 @@ export function activate(context: vscode.ExtensionContext): void {
       getManager: () => sessionManager,
       log: (line) => {
         log.appendLine(line);
+      },
+      onSessionSelected: async () => {
+        const mode = vscode.workspace
+          .getConfiguration('dsh')
+          .get<ChatEditorOpenMode>('chat.editorOpen', 'onSessionSelect');
+        if (shouldOpenEditorPanel(mode, 'sessionSelect')) {
+          await chatEditor?.open(vscode.ViewColumn.Active);
+        }
       }
     })
   );
@@ -620,6 +673,10 @@ function maybeWarnRemoteRuntime(): void {
 }
 
 async function runCommand(command: CommandId): Promise<void> {
+  if (command === COMMAND_IDS.openChat) {
+    await chatEditor?.open(vscode.ViewColumn.Active);
+    return;
+  }
   if (command === COMMAND_IDS.openTaskBoard) {
     await kanbanProvider?.refresh();
     try {
