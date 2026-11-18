@@ -91,7 +91,7 @@ function createFakeVscode({ settings = {} } = {}) {
       }
     },
     env: { language: 'ru' },
-    ViewColumn: { Active: -1, One: 1, Two: 2 },
+    ViewColumn: { Active: -1, Beside: -2, One: 1, Two: 2 },
     window: {
       createStatusBarItem(id, alignment, priority) {
         const item = {
@@ -190,7 +190,9 @@ function createFakeVscode({ settings = {} } = {}) {
               return { dispose() {} };
             }
           },
-          reveal() {},
+          reveal(column, preserveFocus) {
+            panel.revealArgs = [column, preserveFocus];
+          },
           onDidDispose(listener) {
             panel.disposeListener = listener;
             return { dispose() {} };
@@ -967,8 +969,10 @@ test('чат-панель: команда открывает одну WebviewPan
   await tick();
   assert.equal(state.webviewPanels.length, 1);
   assert.equal(state.webviewPanels[0].viewType, 'dsh.chatEditor');
+  assert.equal(state.webviewPanels[0].column, -2, 'чат открывается Beside (сплит)');
   await state.commands.get('dsh.openChat')();
   await tick();
   assert.equal(state.webviewPanels.length, 1, 'панель переиспользуется');
+  assert.deepEqual(state.webviewPanels[0].revealArgs, [-2, false], 'reveal Beside, фокус чату');
   assert.ok(state.panelSerializers.has('dsh.chatEditor'), 'сериализатор зарегистрирован');
 });

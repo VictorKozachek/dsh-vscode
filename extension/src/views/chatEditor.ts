@@ -94,9 +94,13 @@ export class ChatEditorController implements vscode.Disposable {
   }
 
   /** Открыть/показать панель, при необходимости с колонкой. */
-  async open(column: vscode.ViewColumn = vscode.ViewColumn.Active): Promise<vscode.WebviewPanel> {
+  async open(
+    column: vscode.ViewColumn = vscode.ViewColumn.Beside,
+    options: { readonly preserveFocus?: boolean | undefined } = {}
+  ): Promise<vscode.WebviewPanel> {
+    const preserveFocus = options.preserveFocus ?? false;
     if (this.#panel !== undefined) {
-      this.#panel.reveal(column);
+      this.#panel.reveal(column, preserveFocus);
       this.#panel.webview.html = await this.#renderHtml(this.#panel.webview);
       this.#syncChat();
       return this.#panel;

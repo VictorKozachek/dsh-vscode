@@ -291,7 +291,7 @@ export function activate(context: vscode.ExtensionContext): void {
     notifyCreated: (sessionId) => {
       void vscode.window.showInformationMessage(`DSH: сессия ${sessionId} создана.`);
       // Новая сессия сразу открывается в большом чате (#032).
-      void chatEditor?.open(vscode.ViewColumn.Active);
+      void chatEditor?.open(vscode.ViewColumn.Beside);
     }
   });
 
@@ -443,7 +443,7 @@ export function activate(context: vscode.ExtensionContext): void {
           .getConfiguration('dsh')
           .get<ChatEditorOpenMode>('chat.editorOpen', 'onSessionSelect');
         if (shouldOpenEditorPanel(mode, 'sessionSelect')) {
-          await chatEditor?.open(vscode.ViewColumn.Active);
+          await chatEditor?.open(vscode.ViewColumn.Beside);
         }
       }
     })
@@ -674,7 +674,7 @@ function maybeWarnRemoteRuntime(): void {
 
 async function runCommand(command: CommandId): Promise<void> {
   if (command === COMMAND_IDS.openChat) {
-    await chatEditor?.open(vscode.ViewColumn.Active);
+    await chatEditor?.open(vscode.ViewColumn.Beside);
     return;
   }
   if (command === COMMAND_IDS.openTaskBoard) {
