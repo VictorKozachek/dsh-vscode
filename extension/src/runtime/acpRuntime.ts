@@ -385,6 +385,17 @@ export class AcpRuntime {
   }
 
   /** Запрос нашего API; для `turn.start` возвращает turnId сразу. */
+  /** ACP `session/resume`: подключиться к сохранённой сессии (#037). */
+  async resumeSession(sessionId: string): Promise<unknown> {
+    if (this.#state !== 'running' || this.#peer === undefined) {
+      throw new AcpError(`DSH-рантайм не готов: ${this.#message()}`);
+    }
+    return await this.#peer.request('session/resume', {
+      sessionId,
+      cwd: this.#workspacePath
+    });
+  }
+
   /** ACP `session/prompt`: наряд в конкретную сессию (#037). */
   async promptSession(sessionId: string, text: string): Promise<unknown> {
     if (this.#state !== 'running' || this.#peer === undefined) {

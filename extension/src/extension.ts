@@ -48,7 +48,8 @@ import {
 } from './workspace/remote';
 import { resolveWorkspace, type ResolvedWorkspace } from './workspace/resolver';
 import { discoverRuntime } from './runtime/discovery';
-import type { AcpRuntime, RuntimeState } from './runtime/acpRuntime';
+import { AcpRuntime, type RuntimeState } from './runtime/acpRuntime';
+import { deliverToSession } from './kanban/delivery';
 
 /**
  * Идентификаторы команд расширения. Совпадают с `contributes.commands`
@@ -813,7 +814,29 @@ async function runFallbackDispatcher(): Promise<void> {
         const delivered: string[] = [];
         for (const notice of notices) {
           try {
-            await runtime.promptSession(notice.sessionId, notice.text);
+            try {
+              await runtime.promptSession(notice.sessionId, notice.text);
+            } catch {
+              // Сессия роли может жить в другом DSH-процессе: временный
+              // ACP-рантайм делает session/resume + session/prompt.
+              const configuration = vscode.workspace.getConfiguration('dsh');
+              const delivery = await deliverToSession(
+                () =>
+                  new AcpRuntime({
+                    workspacePath: repoRoot,
+                    executablePath: configuration.get<string>('executablePath') ?? 'dsh',
+                    profile: configuration.get<string>('profile') ?? 'acp',
+                    homeDirectory: process.env['HOME'] ?? process.env['USERPROFILE'] ?? '',
+                    requestTimeoutMs: 30_000,
+                    shutdownGraceMs: 1000
+                  }),
+                notice.sessionId,
+                notice.text
+              );
+              if (!delivery.ok) {
+                throw new Error(delivery.error ?? 'доставка не удалась');
+              }
+            }
             delivered.push(notice.key);
           } catch (error) {
             outputChannel?.appendLine(

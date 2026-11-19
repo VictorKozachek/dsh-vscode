@@ -135,3 +135,56 @@ test('integration: реальные bin/task-*.sh на временном git-р
   );
   assert.ok(files.includes('002.md'), `карточка создана: ${files.join(',')}`);
 });
+
+test('integration: merge ready реальным task-commit.sh', async () => {
+  const { mkdtemp, mkdir, writeFile, readFile, copyFile, chmod } = await import('node:fs/promises');
+  const { execFile } = await import('node:child_process');
+  const { promisify } = await import('node:util');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const repo = await mkdtemp(path.join(os.tmpdir(), 'dsh-kanban-merge-'));
+  await mkdir(path.join(repo, 'bin'), { recursive: true });
+  await mkdir(path.join(repo, '.kanban', 'tasks'), { recursive: true });
+  for (const script of ['task-move.sh', 'task-usage.sh', 'task-commit.sh']) {
+    const to = path.join(repo, 'bin', script);
+    await copyFile(path.resolve('bin', script), to);
+    await chmod(to, 0o755);
+  }
+  const git = (args) => promisify(execFile)('git', args, { cwd: repo });
+  await git(['init', '-q', '-b', 'main']);
+  await git(['config', 'user.email', 'test@example.com']);
+  await git(['config', 'user.name', 'test']);
+  const cardPath = path.join(repo, '.kanban', 'tasks', '002.md');
+  await writeFile(
+    cardPath,
+    '---\nid: "002"\ntitle: "Merge me"\nstatus: "ready"\nowner: "session-1"\nrole: "worker"\nbranch: "task/002"\nupdated: 2026-11-19T10:00:00Z\n---\n'
+  );
+  await git(['add', '-A']);
+  await git(['commit', '-qm', 'init']);
+  await git(['checkout', '-qb', 'task/002']);
+  await writeFile(path.join(repo, 'feature.txt'), 'feature');
+  await git(['add', '-A']);
+  await git(['commit', '-qm', 'feature']);
+  await git(['checkout', '-q', 'main']);
+
+  const result = await runCardAction(
+    {
+      repoRoot: repo,
+      execScript: async (script, args) => {
+        const { stdout, stderr } = await promisify(execFile)(path.join(repo, script), [...args], {
+          cwd: repo
+        });
+        return { code: 0, stdout, stderr };
+      },
+      async confirm() {
+        return true;
+      },
+      showError() {}
+    },
+    { action: 'merge', cardId: '002' }
+  );
+  assert.equal(result.ok, true);
+  assert.match(await readFile(cardPath, 'utf8'), /status: *"?merged"?/);
+  const log = await git(['log', '--oneline', '-5']);
+  assert.match(log.stdout, /\[002\] Merge me/);
+});

@@ -23,8 +23,12 @@ function card(id, status, extra = {}) {
 
 const roles = { reviewer: 'rev', verifier: 'ver', dispatcher: 'disp' };
 
-test('deliveryKey совместим с плагином: id:status:updated', () => {
+test('deliveryKey совместим с плагином: id:status:updated (+owner для todo)', () => {
   assert.equal(deliveryKey(card('7', 'ready'), 'ready'), '7:ready:2026-11-19T10:00:00Z');
+  assert.equal(
+    deliveryKey(card('1', 'todo', { owner: 'session-1' }), 'todo'),
+    '1:todo:2026-11-19T10:00:00Z:session-1'
+  );
 });
 
 test('planNotices: асайн, ревью, тесты, ready, возврат', () => {
@@ -134,9 +138,33 @@ test('совместимость: реальный .watcher-state.json плаг�
       return notices.map((item) => item.key);
     }
   };
-  const next = new Map([['7', card('7', 'ready')]]);
-  const result = await dispatchNotices(new Map([['7', card('7', 'in-progress')]]), next, roles, ports);
+  const next = new Map([['007', card('007', 'ready')]]);
+  const result = await dispatchNotices(new Map([['007', card('007', 'in-progress')]]), next, roles, ports);
   assert.equal(result.planned.length, 1);
   assert.equal(result.delivered.length, 0, 'ключ плагина уже отмечен');
   assert.equal(delivered, 0);
+
+  const assignState = JSON.parse(
+    await readFile(new URL('./fixtures/watcher-state.json', import.meta.url), 'utf8')
+  );
+  const assignNext = new Map([
+    [
+      '001',
+      card('001', 'todo', {
+        owner: 'session-93db5d00-8999-4ddd-9454-714f8dd85042',
+        updated: '2026-11-09T16:25:22Z'
+      })
+    ]
+  ]);
+  let assignDelivered = 0;
+  const assignResult = await dispatchNotices(new Map(), assignNext, roles, {
+    readState: async () => assignState,
+    writeState: async () => undefined,
+    deliver: async (notices) => {
+      assignDelivered += notices.length;
+      return notices.map((item) => item.key);
+    }
+  });
+  assert.equal(assignResult.delivered.length, 0, 'реальный assignment-ключ плагина');
+  assert.equal(assignDelivered, 0);
 });

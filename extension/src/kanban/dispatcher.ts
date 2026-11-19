@@ -24,6 +24,12 @@ export interface KanbanNotice {
 const RETURNED_FROM = new Set<string>(['in-review', 'testing', 'ready', 'blocked']);
 
 export function deliveryKey(card: KanbanCard, status: string): string {
+  // Плагин для асайна добавляет owner: `id:todo:updated:owner`
+  // (`dsh-kanban/lib/backlog-notices.js`), иначе после появления плагина
+  // наряд выдался бы повторно.
+  if (status === 'todo') {
+    return `${card.id}:todo:${card.updated}:${card.owner}`;
+  }
   return `${card.id}:${status}:${card.updated}`;
 }
 
