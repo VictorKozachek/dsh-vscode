@@ -348,6 +348,10 @@ export function App(): ReactElement {
               onAction={(card, action) =>
                 postToExtension({ type: 'boardAction', id: card.id, action })
               }
+              onOpenBranch={(card) =>
+                postToExtension({ type: 'boardOpenBranch', id: card.id, branch: card.branch })
+              }
+              onOpenDiff={(card) => postToExtension({ type: 'boardOpenDiff', path: card.path })}
               pluginBannerHidden={boardPluginHidden}
               onHidePlugin={() => setBoardPluginHidden(true)}
             />

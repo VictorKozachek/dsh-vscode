@@ -14,6 +14,8 @@ export function Board({
   onCreateBoard,
   onAction,
   onNewTask,
+  onOpenBranch,
+  onOpenDiff,
   pluginBannerHidden = false,
   onHidePlugin
 }: {
@@ -24,6 +26,8 @@ export function Board({
   readonly onCreateBoard: () => void;
   readonly onAction?: ((card: BoardCardDto, action: 'promote' | 'backlog' | 'merge') => void) | undefined;
   readonly onNewTask?: (() => void) | undefined;
+  readonly onOpenBranch?: ((card: BoardCardDto) => void) | undefined;
+  readonly onOpenDiff?: ((card: BoardCardDto) => void) | undefined;
   readonly pluginBannerHidden?: boolean | undefined;
   readonly onHidePlugin?: (() => void) | undefined;
 }): ReactElement {
@@ -132,6 +136,26 @@ export function Board({
                         Влить
                       </button>
                     ) : null}
+                    <button
+                      type="button"
+                      className="dsh-button"
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        onOpenBranch?.(card);
+                      }}
+                    >
+                      Ветка
+                    </button>
+                    <button
+                      type="button"
+                      className="dsh-button"
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        onOpenDiff?.(card);
+                      }}
+                    >
+                      Диф
+                    </button>
                   </span>
                 </button>
               ))}

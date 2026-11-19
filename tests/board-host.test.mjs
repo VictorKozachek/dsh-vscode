@@ -50,7 +50,7 @@ test('баннер плагина живёт в App (до перезагрузк
 
 test('Board: действия задач и новая задача отправляются в host', async () => {
   const board = await readFile(new URL('../webview/src/board/Board.tsx', import.meta.url), 'utf8');
-  for (const label of ['В работу', 'В backlog', 'Влить', 'Новая задача']) {
+  for (const label of ['В работу', 'В backlog', 'Влить', 'Новая задача', 'Ветка', 'Диф']) {
     assert.match(board, new RegExp(label), `кнопка ${label}`);
   }
   assert.match(board, /onAction\?\.\(card, 'promote'\)/);
@@ -59,6 +59,8 @@ test('Board: действия задач и новая задача отправ
   const app = await readFile(new URL('../webview/src/App.tsx', import.meta.url), 'utf8');
   assert.match(app, /type: 'boardAction'/);
   assert.match(app, /type: 'boardNewTask'/);
+  assert.match(app, /type: 'boardOpenBranch'/);
+  assert.match(app, /type: 'boardOpenDiff'/);
 
   const extension = await readFile(new URL('../extension/src/extension.ts', import.meta.url), 'utf8');
   assert.match(extension, /runCardAction/, 'скрипты набора');

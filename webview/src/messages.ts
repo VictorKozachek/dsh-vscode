@@ -80,7 +80,9 @@ export const WEBVIEW_MESSAGE_TYPES = [
   'boardCreate',
   'boardClose',
   'boardNewTask',
-  'boardAction'
+  'boardAction',
+  'boardOpenBranch',
+  'boardOpenDiff'
 ] as const;
 
 /** Сообщения extension host → WebView. */
@@ -192,7 +194,9 @@ export type WebviewToExtension =
   | { readonly type: 'boardCreate' }
   | { readonly type: 'boardClose' }
   | { readonly type: 'boardNewTask' }
-  | { readonly type: 'boardAction'; readonly id: string; readonly action: 'promote' | 'backlog' | 'merge' };
+  | { readonly type: 'boardAction'; readonly id: string; readonly action: 'promote' | 'backlog' | 'merge' }
+  | { readonly type: 'boardOpenBranch'; readonly id: string; readonly branch: string }
+  | { readonly type: 'boardOpenDiff'; readonly path: string };
 
 /** Сообщение из extension host в WebView. */
 export type ExtensionToWebview =

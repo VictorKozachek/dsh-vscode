@@ -77,3 +77,61 @@ test('newTask и ошибки скриптов', async () => {
   assert.equal(errored.ok, false);
   assert.match(broken.errors[0], /нет git/);
 });
+
+test('integration: реальные bin/task-*.sh на временном git-репозитории', async () => {
+  const { mkdtemp, mkdir, writeFile, readFile, copyFile, chmod } = await import('node:fs/promises');
+  const { execFile } = await import('node:child_process');
+  const { promisify } = await import('node:util');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const repo = await mkdtemp(path.join(os.tmpdir(), 'dsh-kanban-actions-'));
+  await mkdir(path.join(repo, 'bin'), { recursive: true });
+  await mkdir(path.join(repo, '.kanban', 'tasks'), { recursive: true });
+  for (const script of ['task-move.sh', 'task-usage.sh', 'task-new.sh', 'task-commit.sh']) {
+    const from = path.resolve('bin', script);
+    const to = path.join(repo, 'bin', script);
+    await copyFile(from, to);
+    await chmod(to, 0o755);
+  }
+  const run = (args) => promisify(execFile)('git', args, { cwd: repo });
+  await run(['init', '-q']);
+  await run(['config', 'user.email', 'test@example.com']);
+  await run(['config', 'user.name', 'test']);
+  await writeFile(
+    path.join(repo, '.kanban', 'tasks', '001.md'),
+    '---\nid: "001"\ntitle: "Test"\nstatus: "backlog"\nowner: ""\nrole: ""\nbranch: "task/001"\nupdated: 2026-11-19T10:00:00Z\n---\n'
+  );
+  await run(['add', '-A']);
+  await run(['commit', '-qm', 'init']);
+
+  const execScript = async (script, args) => {
+    const { stdout, stderr } = await promisify(execFile)(path.join(repo, script), [...args], {
+      cwd: repo
+    });
+    return { code: 0, stdout, stderr };
+  };
+  const ports = {
+    repoRoot: repo,
+    execScript,
+    async confirm() {
+      return true;
+    },
+    showError() {}
+  };
+
+  const promoted = await runCardAction(ports, { action: 'promote', cardId: '001', owner: 'session-9' });
+  assert.equal(promoted.ok, true);
+  assert.match(await readFile(path.join(repo, '.kanban', 'tasks', '001.md'), 'utf8'), /status: *"?todo"?/);
+  assert.match(await readFile(path.join(repo, '.kanban', 'tasks', '001.md'), 'utf8'), /owner: *"?session-9"?/);
+
+  const back = await runCardAction(ports, { action: 'backlog', cardId: '001' });
+  assert.equal(back.ok, true);
+  assert.match(await readFile(path.join(repo, '.kanban', 'tasks', '001.md'), 'utf8'), /status: *"?backlog"?/);
+
+  const created = await runCardAction(ports, { action: 'newTask', title: 'Новая задача' });
+  assert.equal(created.ok, true);
+  const files = await import('node:fs/promises').then((fs) =>
+    fs.readdir(path.join(repo, 'worktrees', '002', '.kanban', 'tasks'))
+  );
+  assert.ok(files.includes('002.md'), `карточка создана: ${files.join(',')}`);
+});

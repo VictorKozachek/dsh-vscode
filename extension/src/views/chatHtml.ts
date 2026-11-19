@@ -140,7 +140,9 @@ export type WebviewMessage =
   | { readonly kind: 'boardCreate' }
   | { readonly kind: 'boardClose' }
   | { readonly kind: 'boardNewTask' }
-  | { readonly kind: 'boardAction'; readonly id: string; readonly action: 'promote' | 'backlog' | 'merge' };
+  | { readonly kind: 'boardAction'; readonly id: string; readonly action: 'promote' | 'backlog' | 'merge' }
+  | { readonly kind: 'boardOpenBranch'; readonly id: string; readonly branch: string }
+  | { readonly kind: 'boardOpenDiff'; readonly path: string };
 
 /** Типы сообщений WebView → extension (для проверки паритета с webview/). */
 export const WEBVIEW_MESSAGE_TYPES = [
@@ -161,7 +163,9 @@ export const WEBVIEW_MESSAGE_TYPES = [
   'boardCreate',
   'boardClose',
   'boardNewTask',
-  'boardAction'
+  'boardAction',
+  'boardOpenBranch',
+  'boardOpenDiff'
 ] as const;
 
 /** Статус потока ответа в панели. */
@@ -303,6 +307,15 @@ export function parseWebviewMessage(raw: unknown): WebviewMessage | null {
   }
   if (type === 'boardNewTask') {
     return { kind: 'boardNewTask' };
+  }
+  if (type === 'boardOpenBranch') {
+    const id = typeof record['id'] === 'string' ? record['id'] : '';
+    const branch = typeof record['branch'] === 'string' ? record['branch'] : '';
+    return id === '' ? null : { kind: 'boardOpenBranch', id, branch };
+  }
+  if (type === 'boardOpenDiff') {
+    const path = typeof record['path'] === 'string' ? record['path'] : '';
+    return path === '' ? null : { kind: 'boardOpenDiff', path };
   }
   if (type === 'boardAction') {
     const id = typeof record['id'] === 'string' ? record['id'] : '';
@@ -543,7 +556,9 @@ export class ChatSession {
       message.kind === 'boardCreate' ||
       message.kind === 'boardClose' ||
       message.kind === 'boardNewTask' ||
-      message.kind === 'boardAction'
+      message.kind === 'boardAction' ||
+      message.kind === 'boardOpenBranch' ||
+      message.kind === 'boardOpenDiff'
     ) {
       return [];
     }

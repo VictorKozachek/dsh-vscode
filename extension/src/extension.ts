@@ -344,6 +344,21 @@ export function activate(context: vscode.ExtensionContext): void {
         if (title !== undefined && title.trim() !== '') {
           await runKanbanAction(undefined, 'newTask', title.trim());
         }
+      },
+      openBranch: async (id, branch) => {
+        await vscode.window.showInformationMessage(
+          `#${id}: ветка ${branch === '' ? 'не создана' : branch}`
+        );
+      },
+      openDiff: async (filePath) => {
+        try {
+          await vscode.commands.executeCommand(
+            'git.openChange',
+            vscode.Uri.file(filePath)
+          );
+        } catch {
+          await vscode.commands.executeCommand(KANBAN_OPEN_COMMAND, filePath);
+        }
       }
     },
     settings: {

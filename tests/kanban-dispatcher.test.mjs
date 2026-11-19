@@ -117,3 +117,26 @@ test('dispatchNotices: ошибка доставки не пишет ключ, �
   await dispatchNotices(new Map(), next, roles, ports);
   assert.equal(attempts, 2);
 });
+
+test('совместимость: реальный .watcher-state.json плагина гасит доставку', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const state = JSON.parse(
+    await readFile(new URL('./fixtures/watcher-state.json', import.meta.url), 'utf8')
+  );
+  let delivered = 0;
+  const ports = {
+    async readState() {
+      return state;
+    },
+    async writeState() {},
+    async deliver(notices) {
+      delivered += notices.length;
+      return notices.map((item) => item.key);
+    }
+  };
+  const next = new Map([['7', card('7', 'ready')]]);
+  const result = await dispatchNotices(new Map([['7', card('7', 'in-progress')]]), next, roles, ports);
+  assert.equal(result.planned.length, 1);
+  assert.equal(result.delivered.length, 0, 'ключ плагина уже отмечен');
+  assert.equal(delivered, 0);
+});
