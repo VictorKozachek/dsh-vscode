@@ -817,8 +817,9 @@ async function runFallbackDispatcher(): Promise<void> {
             try {
               await runtime.promptSession(notice.sessionId, notice.text);
             } catch {
-              // Сессия роли может жить в другом DSH-процессе: временный
-              // ACP-рантайм делает session/resume + session/prompt.
+              // Offline-fallback: живая сессия роли в другом процессе
+              // недоступна (session.lock/UI), временный ACP-рантайм лишь
+              // продолжает сохранённую сессию. Live-канал — плагин (#034).
               const configuration = vscode.workspace.getConfiguration('dsh');
               const delivery = await deliverToSession(
                 () =>
