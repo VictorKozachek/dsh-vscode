@@ -138,7 +138,9 @@ export type WebviewMessage =
   | { readonly kind: 'boardInstall' }
   | { readonly kind: 'boardOpenCard'; readonly path: string }
   | { readonly kind: 'boardCreate' }
-  | { readonly kind: 'boardClose' };
+  | { readonly kind: 'boardClose' }
+  | { readonly kind: 'boardNewTask' }
+  | { readonly kind: 'boardAction'; readonly id: string; readonly action: 'promote' | 'backlog' | 'merge' };
 
 /** Типы сообщений WebView → extension (для проверки паритета с webview/). */
 export const WEBVIEW_MESSAGE_TYPES = [
@@ -157,7 +159,9 @@ export const WEBVIEW_MESSAGE_TYPES = [
   'boardInstall',
   'boardOpenCard',
   'boardCreate',
-  'boardClose'
+  'boardClose',
+  'boardNewTask',
+  'boardAction'
 ] as const;
 
 /** Статус потока ответа в панели. */
@@ -296,6 +300,17 @@ export function parseWebviewMessage(raw: unknown): WebviewMessage | null {
   }
   if (type === 'boardClose') {
     return { kind: 'boardClose' };
+  }
+  if (type === 'boardNewTask') {
+    return { kind: 'boardNewTask' };
+  }
+  if (type === 'boardAction') {
+    const id = typeof record['id'] === 'string' ? record['id'] : '';
+    const action = record['action'];
+    if (id === '' || (action !== 'promote' && action !== 'backlog' && action !== 'merge')) {
+      return null;
+    }
+    return { kind: 'boardAction', id, action };
   }
   return null;
 }
@@ -526,7 +541,9 @@ export class ChatSession {
       message.kind === 'boardInstall' ||
       message.kind === 'boardOpenCard' ||
       message.kind === 'boardCreate' ||
-      message.kind === 'boardClose'
+      message.kind === 'boardClose' ||
+      message.kind === 'boardNewTask' ||
+      message.kind === 'boardAction'
     ) {
       return [];
     }

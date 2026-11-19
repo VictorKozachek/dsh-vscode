@@ -1,4 +1,4 @@
-import { readdir } from 'node:fs/promises';
+import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import * as vscode from 'vscode';
@@ -30,8 +30,13 @@ import { buildContextInspector } from './views/contextInspector';
 import { registerKanban, type KanbanProvider, KANBAN_OPEN_COMMAND } from './views/kanbanView';
 import { groupKanbanCards, KANBAN_COLUMNS } from './views/kanban';
 import { detectKanbanPlugin } from './views/kanbanPlugin';
+import { runCardAction } from './kanban/actions';
+import { dispatchNotices } from './kanban/dispatcher';
+import type { KanbanCard } from './views/kanban';
 import type { BoardDataDto } from './views/chatHtml';
 import { createVscodeTerminalSession } from './terminal/vscodeTerminal';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { collectWorkspaceDiagnostics } from './diagnostics/vscodeDiagnostics';
 import type { ContextPack } from './context/contextLoader';
 import type { DshWorkspaceRuntime } from './workspace/dshRuntime';
@@ -327,6 +332,18 @@ export function activate(context: vscode.ExtensionContext): void {
       },
       close: () => {
         boardVisible = false;
+      },
+      action: async (id, action) => {
+        await runKanbanAction(id, action);
+      },
+      newTask: async () => {
+        const title = await vscode.window.showInputBox({
+          prompt: 'Название новой задачи',
+          placeHolder: 'Например: Панель сессий'
+        });
+        if (title !== undefined && title.trim() !== '') {
+          await runKanbanAction(undefined, 'newTask', title.trim());
+        }
       }
     },
     settings: {
@@ -355,6 +372,7 @@ export function activate(context: vscode.ExtensionContext): void {
       if (boardVisible && lastBoardData !== undefined) {
         void postKanbanBoard();
       }
+      void runFallbackDispatcher();
     }
   });
 
@@ -656,7 +674,153 @@ function maybeWarnRemoteRuntime(): void {
 }
 
 let lastBoardData: BoardDataDto | undefined;
+
+async function kanbanRepoRoot(): Promise<string> {
+  return vscode.workspace.workspaceFolders?.[0]?.uri?.fsPath ?? process.cwd();
+}
+
+async function kanbanOwner(cardId: string): Promise<string | undefined> {
+  const card = kanbanProvider?.columns
+    .flatMap((column) => column.cards)
+    .find((item) => item.id === cardId);
+  if (card !== undefined && card.owner !== '') {
+    return card.owner;
+  }
+  const home = process.env['HOME'] ?? process.env['USERPROFILE'] ?? '';
+  try {
+    const raw = await readFile(path.join(home, '.dsh', 'watcher-roles.json'), 'utf8').catch(() => '{}');
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (typeof parsed['worker'] === 'string') {
+      return parsed['worker'];
+    }
+  } catch {
+    // нет карты ролей
+  }
+  try {
+    const repo = await kanbanRepoRoot();
+    const raw = await readFile(path.join(repo, '.kanban', '.workers.json'), 'utf8').catch(() => '[]');
+    const workers = JSON.parse(raw) as unknown;
+    if (Array.isArray(workers) && typeof workers[0] === 'string') {
+      return workers[0];
+    }
+  } catch {
+    // пул не задан
+  }
+  return undefined;
+}
+
+async function runKanbanAction(
+  id: string | undefined,
+  action: 'promote' | 'backlog' | 'merge' | 'newTask',
+  title?: string
+): Promise<void> {
+  const repoRoot = await kanbanRepoRoot();
+  const owner = action === 'promote' && id !== undefined ? await kanbanOwner(id) : undefined;
+  const result = await runCardAction(
+    {
+      repoRoot,
+      execScript: async (script, args) => {
+        const { stdout, stderr } = await promisify(execFile)(
+          path.join(repoRoot, script),
+          [...args],
+          { cwd: repoRoot, timeout: 120_000 }
+        );
+        return { code: 0, stdout, stderr };
+      },
+      confirm: async (message) => {
+        const answer = await vscode.window.showWarningMessage(message, 'Да', 'Нет');
+        return answer === 'Да';
+      },
+      showError: (message) => {
+        void vscode.window.showErrorMessage(message);
+      },
+      log: (line) => outputChannel?.appendLine(line)
+    },
+    { action, ...(id === undefined ? {} : { cardId: id }), ...(title === undefined ? {} : { title }), ...(owner === undefined ? {} : { owner }) }
+  );
+  if (result.ok) {
+    await vscode.window.showInformationMessage(`Kanban: ${result.message}`);
+    await kanbanProvider?.refresh();
+    await postKanbanBoard();
+  }
+}
 let boardVisible = false;
+let lastKanbanSnapshot: Map<string, KanbanCard> | undefined;
+
+async function runFallbackDispatcher(): Promise<void> {
+  const repoRoot = await kanbanRepoRoot();
+  const profile = vscode.workspace.getConfiguration('dsh').get<string>('profile') ?? 'acp';
+  const plugin = await detectKanbanPlugin({
+    homeDirectory: process.env['HOME'] ?? process.env['USERPROFILE'] ?? '',
+    profile
+  });
+  if (plugin.installed) {
+    // Плагин активен — его сторож рассылает наряды, дублей не делаем.
+    lastKanbanSnapshot = undefined;
+    return;
+  }
+  if (dshRuntime === undefined) {
+    return;
+  }
+  const rolesPath = path.join(repoRoot, '.kanban', '.watcher-roles.json');
+  let roles: { reviewer?: string; verifier?: string; dispatcher?: string } = {};
+  try {
+    const parsed = JSON.parse(await readFile(rolesPath, 'utf8')) as Record<string, unknown>;
+    roles = {
+      ...(typeof parsed['reviewer'] === 'string' ? { reviewer: parsed['reviewer'] } : {}),
+      ...(typeof parsed['verifier'] === 'string' ? { verifier: parsed['verifier'] } : {}),
+      ...(typeof parsed['dispatcher'] === 'string' ? { dispatcher: parsed['dispatcher'] } : {})
+    };
+  } catch {
+    return;
+  }
+  const columns = kanbanProvider?.columns ?? [];
+  const next = new Map<string, KanbanCard>();
+  for (const card of columns.flatMap((column) => column.cards)) {
+    next.set(card.id, card);
+  }
+  const statePath = path.join(repoRoot, '.kanban', '.watcher-state.json');
+  const runtime = dshRuntime;
+  try {
+    const result = await dispatchNotices(lastKanbanSnapshot ?? new Map(), next, roles, {
+      readState: async () => {
+        try {
+          return JSON.parse(await readFile(statePath, 'utf8')) as Record<string, unknown>;
+        } catch {
+          return {};
+        }
+      },
+      writeState: async (state) => {
+        await mkdir(path.dirname(statePath), { recursive: true });
+        await writeFile(statePath, `${JSON.stringify(state, null, 2)}\n`);
+      },
+      deliver: async (notices) => {
+        const delivered: string[] = [];
+        for (const notice of notices) {
+          try {
+            await runtime.promptSession(notice.sessionId, notice.text);
+            delivered.push(notice.key);
+          } catch (error) {
+            outputChannel?.appendLine(
+              `dispatcher: наряд ${notice.key} не доставлен: ${error instanceof Error ? error.message : String(error)}`
+            );
+          }
+        }
+        return delivered;
+      },
+      log: (line) => outputChannel?.appendLine(line)
+    });
+    if (result.delivered.length > 0) {
+      outputChannel?.appendLine(`dispatcher: доставлено ${String(result.delivered.length)} наряда(ов)`);
+    }
+  } catch (error) {
+    outputChannel?.appendLine(
+      `dispatcher: ошибка — ${error instanceof Error ? error.message : String(error)}`
+    );
+  } finally {
+    lastKanbanSnapshot = next;
+  }
+}
 
 async function buildKanbanBoardData(): Promise<BoardDataDto> {
   const loaded = kanbanProvider?.columns ?? [];

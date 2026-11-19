@@ -12,6 +12,8 @@ export function Board({
   onInstall,
   onOpenCard,
   onCreateBoard,
+  onAction,
+  onNewTask,
   pluginBannerHidden = false,
   onHidePlugin
 }: {
@@ -20,6 +22,8 @@ export function Board({
   readonly onInstall: () => void;
   readonly onOpenCard: (card: BoardCardDto) => void;
   readonly onCreateBoard: () => void;
+  readonly onAction?: ((card: BoardCardDto, action: 'promote' | 'backlog' | 'merge') => void) | undefined;
+  readonly onNewTask?: (() => void) | undefined;
   readonly pluginBannerHidden?: boolean | undefined;
   readonly onHidePlugin?: (() => void) | undefined;
 }): ReactElement {
@@ -33,6 +37,9 @@ export function Board({
         </span>
         <button type="button" className="dsh-button" onClick={onRefresh} aria-label="Обновить доску">
           ⟳
+        </button>
+        <button type="button" className="dsh-button" onClick={onNewTask}>
+          Новая задача
         </button>
       </header>
       {!pluginBannerHidden ? (
@@ -88,6 +95,44 @@ export function Board({
                     ))}
                   </span>
                   <span className="dsh-board__updated">{card.updated}</span>
+                  <span className="dsh-board__actions">
+                    {card.status === 'backlog' || card.status === 'todo' ? (
+                      <button
+                        type="button"
+                        className="dsh-button"
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          onAction?.(card, 'promote');
+                        }}
+                      >
+                        В работу
+                      </button>
+                    ) : null}
+                    {card.status === 'todo' ? (
+                      <button
+                        type="button"
+                        className="dsh-button"
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          onAction?.(card, 'backlog');
+                        }}
+                      >
+                        В backlog
+                      </button>
+                    ) : null}
+                    {card.status === 'ready' ? (
+                      <button
+                        type="button"
+                        className="dsh-button"
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          onAction?.(card, 'merge');
+                        }}
+                      >
+                        Влить
+                      </button>
+                    ) : null}
+                  </span>
                 </button>
               ))}
             </div>

@@ -385,6 +385,17 @@ export class AcpRuntime {
   }
 
   /** Запрос нашего API; для `turn.start` возвращает turnId сразу. */
+  /** ACP `session/prompt`: наряд в конкретную сессию (#037). */
+  async promptSession(sessionId: string, text: string): Promise<unknown> {
+    if (this.#state !== 'running' || this.#peer === undefined) {
+      throw new AcpError(`DSH-рантайм не готов: ${this.#message()}`);
+    }
+    return await this.#peer.request('session/prompt', {
+      sessionId,
+      prompt: [{ type: 'text', text }]
+    });
+  }
+
   async request<M extends DshMethod>(
     method: M,
     params: DshMethodParams<M>,

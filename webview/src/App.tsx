@@ -344,6 +344,10 @@ export function App(): ReactElement {
               onInstall={() => postToExtension({ type: 'boardInstall' })}
               onOpenCard={(card) => postToExtension({ type: 'boardOpenCard', path: card.path })}
               onCreateBoard={() => postToExtension({ type: 'boardCreate' })}
+              onNewTask={() => postToExtension({ type: 'boardNewTask' })}
+              onAction={(card, action) =>
+                postToExtension({ type: 'boardAction', id: card.id, action })
+              }
               pluginBannerHidden={boardPluginHidden}
               onHidePlugin={() => setBoardPluginHidden(true)}
             />
