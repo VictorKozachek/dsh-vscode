@@ -103,7 +103,11 @@ export function bucketOf(updatedAt: string, now: Date): SessionGroupKey {
 /** Название сессии: заголовок или короткий id. */
 export function sessionLabel(session: DshSessionSummary): string {
   const title = session.title?.trim();
-  return title === undefined || title === '' ? `Сессия ${session.id.slice(0, 8)}` : title;
+  if (title !== undefined && title !== '') {
+    return title;
+  }
+  const id = session.id.replace(/^session-/, '');
+  return `Сессия ${id.slice(0, 8)}`;
 }
 
 /** Строит состояние панели. */
