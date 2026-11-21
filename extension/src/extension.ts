@@ -366,6 +366,11 @@ export function activate(context: vscode.ExtensionContext): void {
     setActiveTab: (tab) => {
       void context.globalState?.update(chatTabKey(), tab);
     },
+    onBoardRequested: async () => {
+      boardVisible = true;
+      await kanbanProvider?.refresh();
+      await postKanbanBoard();
+    },
     log: (line) => log.appendLine(line),
     echo: (text, locale) =>
       locale === 'ru' ? `Эхо: ${text}` : `Echo: ${text}`

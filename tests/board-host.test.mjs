@@ -93,3 +93,17 @@ test('persistence вкладки: host globalState, panelMode не перети�
   assert.match(editor, /getActiveTab\?\.\(\) \?\?/);
   assert.match(editor, /setActiveTab\(tab: 'chat' \| 'board'\)/);
 });
+
+test('reload с активной Board-вкладкой подгружает доску на ready', async () => {
+  const editor = await readFile(
+    new URL('../extension/src/views/chatEditor.ts', import.meta.url),
+    'utf8'
+  );
+  assert.match(editor, /onBoardRequested/);
+  assert.match(editor, /message\.kind === 'ready' && activeTab === 'board'/);
+  assert.match(editor, /await this\.#options\.onBoardRequested\?\.\(\)/);
+
+  const extension = await readFile(new URL('../extension/src/extension.ts', import.meta.url), 'utf8');
+  assert.match(extension, /onBoardRequested: async \(\) =>/);
+  assert.match(extension, /await postKanbanBoard\(\)/);
+});
