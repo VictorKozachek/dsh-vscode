@@ -1,4 +1,4 @@
-import { readdir } from 'node:fs/promises';
+import { readdir, stat } from 'node:fs/promises';
 import path from 'node:path';
 
 import * as vscode from 'vscode';
@@ -36,6 +36,7 @@ import { buildContextInspector } from './views/contextInspector';
 import { registerKanban, type KanbanProvider, KANBAN_OPEN_COMMAND } from './views/kanbanView';
 import { groupKanbanCards, KANBAN_COLUMNS } from './views/kanban';
 import { detectKanbanPlugin } from './views/kanbanPlugin';
+import { isKanbanBoardAvailable } from './views/kanbanAvailability';
 import type { BoardDataDto } from './views/chatHtml';
 import { createVscodeTerminalSession } from './terminal/vscodeTerminal';
 import { collectWorkspaceDiagnostics } from './diagnostics/vscodeDiagnostics';
@@ -367,10 +368,14 @@ export function activate(context: vscode.ExtensionContext): void {
       void context.globalState?.update(chatTabKey(), tab);
     },
     onBoardRequested: async () => {
+      if (!(await hasKanbanBoard())) {
+        return;
+      }
       boardVisible = true;
       await kanbanProvider?.refresh();
       await postKanbanBoard();
     },
+    isBoardAvailable: () => hasKanbanBoard(),
     log: (line) => log.appendLine(line),
     echo: (text, locale) =>
       locale === 'ru' ? `Эхо: ${text}` : `Echo: ${text}`
@@ -772,12 +777,33 @@ async function postKanbanBoard(): Promise<void> {
   await chatViewProvider?.postMessage({ type: 'boardOpen', data: lastBoardData });
 }
 
+async function hasKanbanBoard(): Promise<boolean> {
+  const repoRoot = vscode.workspace.workspaceFolders?.[0]?.uri?.fsPath ?? process.cwd();
+  return isKanbanBoardAvailable({
+    enabled: vscode.workspace.getConfiguration('dsh').get<boolean>('kanban.enabled', true),
+    tasksDirectoryExists: async () => {
+      try {
+        const stats = await stat(path.join(repoRoot, '.kanban', 'tasks'));
+        return stats.isDirectory();
+      } catch {
+        return false;
+      }
+    }
+  });
+}
+
 async function runCommand(command: CommandId): Promise<void> {
   if (command === COMMAND_IDS.openChat) {
     await chatEditor?.open(vscode.ViewColumn.Beside);
     return;
   }
   if (command === COMMAND_IDS.showBoard) {
+    if (!(await hasKanbanBoard())) {
+      await vscode.window.showInformationMessage(
+        'Kanban: в проекте нет .kanban/tasks или доска выключена настройкой dsh.kanban.enabled.'
+      );
+      return;
+    }
     boardVisible = true;
     chatEditor?.setActiveTab('board');
     await chatEditor?.open(vscode.ViewColumn.Beside);
@@ -786,6 +812,12 @@ async function runCommand(command: CommandId): Promise<void> {
     return;
   }
   if (command === COMMAND_IDS.openBoard) {
+    if (!(await hasKanbanBoard())) {
+      await vscode.window.showInformationMessage(
+        'Kanban: в проекте нет .kanban/tasks или доска выключена настройкой dsh.kanban.enabled.'
+      );
+      return;
+    }
     boardVisible = true;
     // Сначала фокус/resolve webview, затем boardOpen (provider ставит в очередь
     // сообщения, пришедшие до resolve).

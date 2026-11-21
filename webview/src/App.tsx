@@ -319,11 +319,11 @@ export function App(): ReactElement {
           >
             Чат
           </button>
+          {boardAvailable ? (
           <button
             type="button"
             role="tab"
             aria-selected={panelTab === 'board'}
-            disabled={!boardAvailable}
             className={`dsh-panel-tab${panelTab === 'board' ? ' dsh-panel-tab--active' : ''}`}
             onClick={() => {
               setPanelTab('board');
@@ -341,9 +341,10 @@ export function App(): ReactElement {
               </span>
             ) : null}
           </button>
+          ) : null}
         </div>
       ) : null}
-      {editorMode && panelTab === 'board' ? (
+      {editorMode && panelTab === 'board' && boardAvailable ? (
         boardData === null ? (
           <p className="dsh-panel-tab__hint">Доска ещё не загружена. Нажмите «Доска» в шапке или дождитесь обновления.</p>
         ) : (

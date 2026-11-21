@@ -985,7 +985,15 @@ test('чат-панель: команда открывает одну WebviewPan
 });
 
 test('Kanban board: команда отдаёт колонки/статус плагина, install даёт команду', async () => {
-  const { fake, state } = createFakeVscode();
+  const { mkdtemp, mkdir, rm } = await import('node:fs/promises');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const workspace = await mkdtemp(path.join(os.tmpdir(), 'dsh-board-activation-'));
+  await mkdir(path.join(workspace, '.kanban', 'tasks'), { recursive: true });
+  const { fake, state } = createFakeVscode({
+    settings: { 'dsh.kanban.enabled': true }
+  });
+  state.workspaceFolders = [{ name: 'board', index: 0, uri: { fsPath: workspace } }];
   const extension = loadExtensionWithFakeVscode(fake);
   extension.activate({
     subscriptions: [],
@@ -1009,4 +1017,32 @@ test('Kanban board: команда отдаёт колонки/статус пл
     state.messages.some((message) => /Установите плагин: dsh plugin/.test(message)),
     `кнопка Установить показывает точную команду: ${JSON.stringify(state.messages)}`
   );
+  await rm(workspace, { recursive: true, force: true });
+});
+
+test('Kanban board скрыта без .kanban/tasks или при выключенной настройке', async () => {
+  const { mkdtemp, rm } = await import('node:fs/promises');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const workspace = await mkdtemp(path.join(os.tmpdir(), 'dsh-board-empty-'));
+  const { fake, state } = createFakeVscode({ settings: { 'dsh.kanban.enabled': true } });
+  state.workspaceFolders = [{ name: 'empty', index: 0, uri: { fsPath: workspace } }];
+  const extension = loadExtensionWithFakeVscode(fake);
+  extension.activate({
+    subscriptions: [],
+    extensionUri: { path: '/ext', fsPath: '/ext', toString: () => 'file:///ext' }
+  });
+  resolveChatView(state);
+  await state.commands.get('dsh.kanban.openBoard')();
+  await tick();
+  assert.equal(
+    state.webviewMessages.some((message) => message.type === 'boardOpen'),
+    false,
+    'без .kanban/tasks boardOpen не отправляется'
+  );
+  assert.ok(
+    state.messages.some((message) => /нет \.kanban\/tasks или доска выключена/.test(message)),
+    'понятное сообщение'
+  );
+  await rm(workspace, { recursive: true, force: true });
 });

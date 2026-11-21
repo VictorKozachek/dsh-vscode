@@ -41,6 +41,7 @@ export interface ChatEditorOptions {
   readonly setActiveTab?: ((tab: 'chat' | 'board') => void) | undefined;
   /** Загрузить данные доски (extension делает refresh + boardOpen). */
   readonly onBoardRequested?: (() => Promise<void> | void) | undefined;
+  readonly isBoardAvailable?: (() => Promise<boolean> | boolean) | undefined;
 }
 
 interface PanelState {
@@ -254,11 +255,15 @@ export class ChatEditorController implements vscode.Disposable {
         this.#activeTab = 'board';
         this.#options.setActiveTab?.('board');
       }
-      const activeTab = this.#options.getActiveTab?.() ?? this.#activeTab;
+      const available = this.#options.isBoardAvailable === undefined
+        ? this.#boardAvailable
+        : await this.#options.isBoardAvailable();
+      const requestedTab = this.#options.getActiveTab?.() ?? this.#activeTab;
+      const activeTab = available ? requestedTab : 'chat';
       await this.post({
         type: 'panelMode',
         editor: true,
-        boardAvailable: this.#boardAvailable,
+        boardAvailable: available,
         activeTab
       });
       if (message.kind === 'ready' && activeTab === 'board') {

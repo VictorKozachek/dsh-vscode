@@ -56,7 +56,7 @@ test('большая панель: постоянный tab-bar Chat/Board и к
   assert.match(app, /role="tablist"/);
   assert.match(app, /aria-selected=\{panelTab === 'chat'\}/);
   assert.match(app, /aria-selected=\{panelTab === 'board'\}/);
-  assert.match(app, /disabled=\{!boardAvailable\}/);
+  assert.match(app, /boardAvailable \? \(/);
   assert.match(app, /localStorage\.getItem\('dsh\.panelTab'\)/);
   assert.match(app, /type: 'showBoard'/);
 
