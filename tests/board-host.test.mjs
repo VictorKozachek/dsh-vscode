@@ -120,7 +120,8 @@ test('persistence панели: webview.setState sessionId и restore без rel
     'utf8'
   );
   assert.match(editor, /restoreSession/);
-  assert.match(editor, /await this\.#options\.restoreSession\(this\.#state\.sessionId\)/);
+  assert.match(editor, /this\.#pendingSessionId = this\.#state\.sessionId/);
+  assert.match(editor, /await this\.#options\.restoreSession\(sessionId\)/);
   const open = editor.slice(editor.indexOf('async open('), editor.indexOf('async post('));
   assert.ok(!open.includes('webview.html ='), 'открытая панель не перерисовывается');
 });

@@ -123,6 +123,8 @@ export function setSessionManager(manager: SessionManager | null): void {
   sessionManager = manager;
   // Панель Sessions подписывается на события только что появившегося менеджера.
   notifySessionsManagerChanged();
+  // Панель чата могла восстановиться до менеджера — повторяем resume.
+  void chatEditor?.retryRestore();
 }
 
 /** Контроллер формы New Session (#023); создаётся вместе с панелью. */
@@ -368,7 +370,10 @@ export function activate(context: vscode.ExtensionContext): void {
       void context.globalState?.update(chatTabKey(), tab);
     },
     restoreSession: async (sessionId) => {
-      await sessionManager?.resume(sessionId);
+      if (sessionManager === null) {
+        throw new Error('менеджер сессий ещё не подключён');
+      }
+      await sessionManager.resume(sessionId);
     },
     onBoardRequested: async () => {
       if (!(await hasKanbanBoard())) {
@@ -442,6 +447,7 @@ export function activate(context: vscode.ExtensionContext): void {
     updateStatusBarRuntime(runtime.acpRuntime.state);
     maybeWarnRemoteRuntime();
     chatView.setChat(runtime.chat);
+    setSessionManager(runtime.sessions);
     chatEditor?.setPorts({
       chat: runtime.chat,
       approvals: {
@@ -463,7 +469,6 @@ export function activate(context: vscode.ExtensionContext): void {
       openNewSession: () => runtime.chat.requestNewSession(),
       retryChat: () => runtime.chat.retry()
     });
-    setSessionManager(runtime.sessions);
     setDiffController(runtime.diff ?? null);
     lastContextPack = runtime.contextPack;
     log.appendLine(`воркспейс ${runtime.workspaceId}: рантайм подключён (${runtime.state})`);

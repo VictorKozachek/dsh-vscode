@@ -63,6 +63,7 @@ export class ChatEditorController implements vscode.Disposable {
   #state: PanelState = { sessionId: null };
   #lastTitle: string | null = null;
   #boardAvailable = false;
+  #pendingSessionId: string | null = null;
   #activeTab: 'chat' | 'board';
   #disposed = false;
 
@@ -77,6 +78,11 @@ export class ChatEditorController implements vscode.Disposable {
       chatSession: options.chatSession,
       settings: options.settings
     });
+  }
+
+  /** Повторить отложенное восстановление сессии (SessionManager появился). */
+  async retryRestore(): Promise<void> {
+    await this.#restorePending();
   }
 
   setActiveTab(tab: 'chat' | 'board'): void {
@@ -98,6 +104,7 @@ export class ChatEditorController implements vscode.Disposable {
     this.#chatSession = ports.chatSession;
     this.#settings = ports.settings;
     this.#syncChat();
+    void this.#restorePending();
   }
 
   get panel(): vscode.WebviewPanel | undefined {
@@ -162,15 +169,8 @@ export class ChatEditorController implements vscode.Disposable {
     }
     const restored = (state ?? {}) as Partial<PanelState>;
     this.#state = { sessionId: typeof restored.sessionId === 'string' ? restored.sessionId : null };
-    if (this.#state.sessionId !== null && this.#options.restoreSession !== undefined) {
-      try {
-        await this.#options.restoreSession(this.#state.sessionId);
-      } catch (error) {
-        this.#options.log?.(
-          `чат: не удалось восстановить сессию ${this.#state.sessionId}: ${error instanceof Error ? error.message : String(error)}`
-        );
-      }
-    }
+    this.#pendingSessionId = this.#state.sessionId;
+    await this.#restorePending();
     panel.webview.options = {
       enableScripts: true,
       localResourceRoots: [this.#distUri()]
@@ -204,6 +204,23 @@ export class ChatEditorController implements vscode.Disposable {
     panel.webview.onDidReceiveMessage((raw: unknown) => {
       void this.#handleMessage(raw);
     });
+  }
+
+  async #restorePending(): Promise<void> {
+    if (this.#pendingSessionId === null || this.#options.restoreSession === undefined) {
+      return;
+    }
+    const sessionId = this.#pendingSessionId;
+    try {
+      await this.#options.restoreSession(sessionId);
+      if (this.#pendingSessionId === sessionId) {
+        this.#pendingSessionId = null;
+      }
+    } catch (error) {
+      this.#options.log?.(
+        `чат: сессия ${sessionId} ещё не доступна (${error instanceof Error ? error.message : String(error)})`
+      );
+    }
   }
 
   #syncChat(): void {

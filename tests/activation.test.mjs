@@ -1095,3 +1095,56 @@ test('чат-панель: serializer восстанавливает сохра�
   await tick();
   assert.deepEqual(resumed, ['sess-restored'], 'resume сохранённой сессии');
 });
+
+test('чат-панель: serializer до появления SessionManager откладывает resume', async () => {
+  const { fake, state } = createFakeVscode();
+  const extension = loadExtensionWithFakeVscode(fake);
+  extension.activate({
+    subscriptions: [],
+    extensionUri: { path: '/ext', fsPath: '/ext', toString: () => 'file:///ext' }
+  });
+  await state.commands.get('dsh.openChat')();
+  const serializer = state.panelSerializers.get('dsh.chatEditor');
+  const panel = {
+    viewType: 'dsh.chatEditor',
+    title: '',
+    webview: {
+      options: {},
+      html: '',
+      cspSource: 'vscode-resource:',
+      asWebviewUri: (uri) => uri,
+      postMessage: async () => true,
+      onDidReceiveMessage: () => ({ dispose() {} })
+    },
+    onDidDispose: () => ({ dispose() {} }),
+    dispose() {},
+    reveal() {}
+  };
+  await serializer.deserializeWebviewPanel(panel, { sessionId: 'sess-late' });
+  await tick();
+
+  const resumed = [];
+  extension.setSessionManager({
+    state: { workspaceId: 'ws', sessionId: null, title: null, status: 'active', turnId: null, updatedAt: '' },
+    async resume(sessionId) {
+      resumed.push(sessionId);
+      return { sessionId };
+    },
+    async list() {
+      return [];
+    },
+    async create() {
+      return { sessionId: 'sess-late' };
+    },
+    async pause() {
+      return { sessionId: 'sess-late' };
+    },
+    on() {
+      return { dispose() {} };
+    }
+  });
+  for (let i = 0; i < 20 && resumed.length === 0; i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.deepEqual(resumed, ['sess-late'], 'resume после появления manager');
+});
