@@ -107,3 +107,26 @@ test('reload с активной Board-вкладкой подгружает д�
   assert.match(extension, /onBoardRequested: async \(\) =>/);
   assert.match(extension, /await postKanbanBoard\(\)/);
 });
+
+test('persistence панели: webview.setState sessionId и restore без reload html', async () => {
+  const api = await readFile(new URL('../webview/src/vscodeApi.ts', import.meta.url), 'utf8');
+  assert.match(api, /setWebviewState/);
+  assert.match(api, /setState\?\./);
+  const app = await readFile(new URL('../webview/src/App.tsx', import.meta.url), 'utf8');
+  assert.match(app, /setWebviewState\(\{ sessionId: message\.session\.sessionId \}\)/);
+
+  const editor = await readFile(
+    new URL('../extension/src/views/chatEditor.ts', import.meta.url),
+    'utf8'
+  );
+  assert.match(editor, /restoreSession/);
+  assert.match(editor, /await this\.#options\.restoreSession\(this\.#state\.sessionId\)/);
+  const open = editor.slice(editor.indexOf('async open('), editor.indexOf('async post('));
+  assert.ok(!open.includes('webview.html ='), 'открытая панель не перерисовывается');
+});
+
+test('dsh.chat.editorOpen=always открывает панель на активации рантайма', async () => {
+  const extension = await readFile(new URL('../extension/src/extension.ts', import.meta.url), 'utf8');
+  assert.match(extension, /shouldOpenEditorPanel\(openMode, 'activate'\)/);
+  assert.match(extension, /preserveFocus: true/);
+});

@@ -23,7 +23,7 @@ import type {
   NewSessionFormDto,
   NewSessionValuesDto
 } from './messages';
-import { onExtensionMessage, postToExtension } from './vscodeApi';
+import { onExtensionMessage, postToExtension, setWebviewState } from './vscodeApi';
 
 /**
  * Панель DSH: шапка, лента с потоковыми токенами и tool-call блоками,
@@ -201,6 +201,7 @@ export function App(): ReactElement {
           break;
         }
         case 'chatSession': {
+          setWebviewState({ sessionId: message.session.sessionId });
           const previousId = activeSessionRef.current;
           const nextId = message.session.sessionId;
           if (previousId !== nextId) {

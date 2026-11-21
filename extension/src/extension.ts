@@ -367,6 +367,9 @@ export function activate(context: vscode.ExtensionContext): void {
     setActiveTab: (tab) => {
       void context.globalState?.update(chatTabKey(), tab);
     },
+    restoreSession: async (sessionId) => {
+      await sessionManager?.resume(sessionId);
+    },
     onBoardRequested: async () => {
       if (!(await hasKanbanBoard())) {
         return;
@@ -464,6 +467,12 @@ export function activate(context: vscode.ExtensionContext): void {
     setDiffController(runtime.diff ?? null);
     lastContextPack = runtime.contextPack;
     log.appendLine(`воркспейс ${runtime.workspaceId}: рантайм подключён (${runtime.state})`);
+    const openMode = vscode.workspace
+      .getConfiguration('dsh')
+      .get<ChatEditorOpenMode>('chat.editorOpen', 'onSessionSelect');
+    if (shouldOpenEditorPanel(openMode, 'activate')) {
+      void chatEditor?.open(vscode.ViewColumn.Beside, { preserveFocus: true });
+    }
   };
 
   workspaceLifecycle = registerWorkspaceLifecycle({

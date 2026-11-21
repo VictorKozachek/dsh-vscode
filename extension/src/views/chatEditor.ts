@@ -42,6 +42,8 @@ export interface ChatEditorOptions {
   /** Загрузить данные доски (extension делает refresh + boardOpen). */
   readonly onBoardRequested?: (() => Promise<void> | void) | undefined;
   readonly isBoardAvailable?: (() => Promise<boolean> | boolean) | undefined;
+  /** Восстановить сессию после reload панели (#032). */
+  readonly restoreSession?: ((sessionId: string) => Promise<void> | void) | undefined;
 }
 
 interface PanelState {
@@ -114,7 +116,7 @@ export class ChatEditorController implements vscode.Disposable {
     const preserveFocus = options.preserveFocus ?? false;
     if (this.#panel !== undefined) {
       this.#panel.reveal(column, preserveFocus);
-      this.#panel.webview.html = await this.#renderHtml(this.#panel.webview);
+      // Не перезаписываем html: это перезагрузило бы webview и потеряло состояние.
       this.#syncChat();
       return this.#panel;
     }
@@ -160,6 +162,15 @@ export class ChatEditorController implements vscode.Disposable {
     }
     const restored = (state ?? {}) as Partial<PanelState>;
     this.#state = { sessionId: typeof restored.sessionId === 'string' ? restored.sessionId : null };
+    if (this.#state.sessionId !== null && this.#options.restoreSession !== undefined) {
+      try {
+        await this.#options.restoreSession(this.#state.sessionId);
+      } catch (error) {
+        this.#options.log?.(
+          `чат: не удалось восстановить сессию ${this.#state.sessionId}: ${error instanceof Error ? error.message : String(error)}`
+        );
+      }
+    }
     panel.webview.options = {
       enableScripts: true,
       localResourceRoots: [this.#distUri()]

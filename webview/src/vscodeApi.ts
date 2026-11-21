@@ -7,6 +7,8 @@ import type { ExtensionToWebview, WebviewToExtension } from './messages';
 
 interface VsCodeApi {
   postMessage(message: unknown): void;
+  setState?(state: unknown): void;
+  getState?(): unknown;
 }
 
 declare global {
@@ -30,6 +32,15 @@ function getVsCodeApi(): VsCodeApi | null {
 /** Отправляет сообщение в extension host (no-op вне VS Code). */
 export function postToExtension(message: WebviewToExtension): void {
   getVsCodeApi()?.postMessage(message);
+}
+
+/** Сохранить состояние webview (доступно в WebviewPanelSerializer). */
+export function setWebviewState(state: unknown): void {
+  getVsCodeApi()?.setState?.(state);
+}
+
+export function getWebviewState<T>(): T | undefined {
+  return getVsCodeApi()?.getState?.() as T | undefined;
 }
 
 /** Подписка на сообщения из extension host; возвращает функцию отписки. */

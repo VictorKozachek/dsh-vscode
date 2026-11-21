@@ -1046,3 +1046,52 @@ test('Kanban board скрыта без .kanban/tasks или при выключ�
   );
   await rm(workspace, { recursive: true, force: true });
 });
+
+test('чат-панель: serializer восстанавливает сохранённую сессию', async () => {
+  const { fake, state } = createFakeVscode();
+  const extension = loadExtensionWithFakeVscode(fake);
+  extension.activate({
+    subscriptions: [],
+    extensionUri: { path: '/ext', fsPath: '/ext', toString: () => 'file:///ext' }
+  });
+  const resumed = [];
+  extension.setSessionManager({
+    state: { workspaceId: 'ws', sessionId: null, title: null, status: 'active', turnId: null, updatedAt: '' },
+    async resume(sessionId) {
+      resumed.push(sessionId);
+      return { sessionId };
+    },
+    async list() {
+      return [];
+    },
+    async create() {
+      return { sessionId: 'sess-1' };
+    },
+    async pause() {
+      return { sessionId: 'sess-1' };
+    },
+    on() {
+      return { dispose() {} };
+    }
+  });
+  await state.commands.get('dsh.openChat')();
+  const serializer = state.panelSerializers.get('dsh.chatEditor');
+  const panel = {
+    viewType: 'dsh.chatEditor',
+    title: '',
+    webview: {
+      options: {},
+      html: '',
+      cspSource: 'vscode-resource:',
+      asWebviewUri: (uri) => uri,
+      postMessage: async () => true,
+      onDidReceiveMessage: () => ({ dispose() {} })
+    },
+    onDidDispose: () => ({ dispose() {} }),
+    dispose() {},
+    reveal() {}
+  };
+  await serializer.deserializeWebviewPanel(panel, { sessionId: 'sess-restored' });
+  await tick();
+  assert.deepEqual(resumed, ['sess-restored'], 'resume сохранённой сессии');
+});
