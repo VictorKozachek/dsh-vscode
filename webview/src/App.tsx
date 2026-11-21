@@ -6,6 +6,8 @@ import type { ApprovalDecisionKind } from './approvals/approvalModel';
 import { chatFeedReducer, initialChatFeedState } from './chat/reducer';
 import { NewSessionModal } from './newSession/NewSessionModal';
 import { SettingsScreen } from './context/SettingsScreen';
+import { Board } from './board/Board';
+import type { BoardDataDto } from './board/boardModel';
 import { DraftStore, switchSessionDraft } from './chat/drafts';
 import { Composer } from './components/Composer';
 import { Header } from './components/Header';
@@ -41,6 +43,15 @@ export function App(): ReactElement {
   const [newSession, setNewSession] = useState<NewSessionFormDto | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsValues, setSettingsValues] = useState<Readonly<Record<string, unknown>>>({});
+  const [boardData, setBoardData] = useState<BoardDataDto | null>(null);
+  const [panelTab, setPanelTab] = useState<'chat' | 'board'>(() => {
+    if (typeof localStorage === 'undefined') {
+      return 'chat';
+    }
+    return localStorage.getItem('dsh.panelTab') === 'board' ? 'board' : 'chat';
+  });
+  // Скрытие баннера плагина живёт до перезагрузки webview, а не Board.
+  const [boardPluginHidden, setBoardPluginHidden] = useState(false);
   const [approvals, setApprovals] = useState<readonly ApprovalRequestMessage[]>([]);
   const [session, setSession] = useState<ChatSessionDto | null>(null);
   const draftsRef = useRef(new DraftStore());
@@ -133,6 +144,14 @@ export function App(): ReactElement {
         case 'settingsOpen': {
           setSettingsValues(message.values);
           setSettingsOpen(true);
+          break;
+        }
+        case 'boardOpen': {
+          setBoardData(message.data as never);
+          setPanelTab('board');
+          if (typeof localStorage !== 'undefined') {
+            localStorage.setItem('dsh.panelTab', 'board');
+          }
           break;
         }
         case 'approvalRequest': {
@@ -315,6 +334,69 @@ export function App(): ReactElement {
         disabled={session !== null && session.sessionId === null}
         onCreateSession={openNewSession}
       />
+      {boardData === null ? null : (
+        <div className="dsh-modal-backdrop" role="dialog" aria-label="Kanban">
+          <div className="dsh-modal dsh-modal--wide">
+            <div className="dsh-panel-tabs" role="tablist" aria-label="Панель DSH">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={panelTab === 'chat'}
+                className={`dsh-panel-tab${panelTab === 'chat' ? ' dsh-panel-tab--active' : ''}`}
+                onClick={() => {
+                  setPanelTab('chat');
+                  setBoardData(null);
+                  if (typeof localStorage !== 'undefined') {
+                    localStorage.setItem('dsh.panelTab', 'chat');
+                  }
+                }}
+              >
+                Чат
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={panelTab === 'board'}
+                className={`dsh-panel-tab${panelTab === 'board' ? ' dsh-panel-tab--active' : ''}`}
+                onClick={() => setPanelTab('board')}
+              >
+                Доска
+                {boardData.plugin.installed ? (
+                  <span className="dsh-panel-tab__badge" title="dsh-kanban активен">
+                    плагин
+                  </span>
+                ) : null}
+              </button>
+              <button
+                type="button"
+                className="dsh-button"
+                onClick={() => {
+                  setBoardData(null);
+                  postToExtension({ type: 'boardClose' });
+                }}
+                aria-label="Закрыть доску"
+              >
+                ×
+              </button>
+            </div>
+            {panelTab === 'board' ? (
+              <Board
+                data={boardData}
+                onRefresh={() => postToExtension({ type: 'boardRefresh' })}
+                onInstall={() => postToExtension({ type: 'boardInstall' })}
+                onOpenCard={(card) => postToExtension({ type: 'boardOpenCard', path: card.path })}
+                onCreateBoard={() => postToExtension({ type: 'boardCreate' })}
+                pluginBannerHidden={boardPluginHidden}
+                onHidePlugin={() => setBoardPluginHidden(true)}
+              />
+            ) : (
+              <p className="dsh-panel-tab__hint">
+                Закройте доску, чтобы вернуться к разговору, или выберите вкладку «Доска».
+              </p>
+            )}
+          </div>
+        </div>
+      )}
       {settingsOpen ? (
         <div className="dsh-modal-backdrop" role="dialog" aria-label="DSH settings">
           <div className="dsh-modal">

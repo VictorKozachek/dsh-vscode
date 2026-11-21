@@ -173,6 +173,16 @@
         "command": "dsh.reportDiagnostics",
         "title": "Report Diagnostics",
         "category": "DSH"
+      },
+      {
+        "command": "dsh.kanban.openBoard",
+        "title": "Открыть Kanban-доску",
+        "category": "DSH"
+      },
+      {
+        "command": "dsh.showBoard",
+        "title": "Показать доску",
+        "category": "DSH"
       }
     ],
     "configuration": {

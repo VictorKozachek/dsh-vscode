@@ -324,6 +324,12 @@ function resolveChatView(state) {
     }
   };
   provider.resolveWebviewView(view);
+  // Настоящий webview присылает ready; без него provider держит сообщения в
+  // очереди (гонка resolve→ready, #036).
+  const listener = state.webviewListeners.at(-1);
+  if (typeof listener === 'function') {
+    void listener({ type: 'ready' });
+  }
   return view;
 }
 
@@ -433,6 +439,7 @@ test('активация: все команды каркаса зарегист�
   const commandIds = [...state.commands.keys()].sort();
   assert.deepEqual(commandIds, [
     'dsh.choosePrimaryWorkspace',
+    'dsh.kanban.openBoard',
     'dsh.kanban.openCard',
     'dsh.kanban.refresh',
     'dsh.newSession',
@@ -452,6 +459,7 @@ test('активация: все команды каркаса зарегист�
     'dsh.sessions.resume',
     'dsh.sessions.select',
     'dsh.sessions.stop',
+    'dsh.showBoard',
     'dsh.showContextInspector',
     'dsh.stopAgent',
     'dsh.switchWorkspace'
@@ -955,7 +963,6 @@ test('Kanban: watcher с debounce обновляет колонки после �
   await rm(workspace, { recursive: true, force: true });
 });
 
-
 test('чат-панель: команда открывает одну WebviewPanel и не плодит вкладки', async () => {
   const { fake, state } = createFakeVscode();
   const extension = loadExtensionWithFakeVscode(fake);
@@ -975,4 +982,31 @@ test('чат-панель: команда открывает одну WebviewPan
   assert.equal(state.webviewPanels.length, 1, 'панель переиспользуется');
   assert.deepEqual(state.webviewPanels[0].revealArgs, [-2, false], 'reveal Beside, фокус чату');
   assert.ok(state.panelSerializers.has('dsh.chatEditor'), 'сериализатор зарегистрирован');
+});
+
+test('Kanban board: команда отдаёт колонки/статус плагина, install даёт команду', async () => {
+  const { fake, state } = createFakeVscode();
+  const extension = loadExtensionWithFakeVscode(fake);
+  extension.activate({
+    subscriptions: [],
+    extensionUri: { path: '/ext', fsPath: '/ext', toString: () => 'file:///ext' }
+  });
+  resolveChatView(state);
+
+  await state.commands.get('dsh.kanban.openBoard')();
+  await tick();
+  const open = state.webviewMessages.find((message) => message.type === 'boardOpen');
+  assert.ok(open, 'boardOpen отправлен');
+  assert.equal(open.data.columns.length, 8);
+  assert.equal(typeof open.data.plugin.installed, 'boolean');
+  assert.match(open.data.plugin.installCommand, /dsh plugin --profile .+ add/);
+
+  await state.webviewListeners.at(-1)({ type: 'boardInstall' });
+  for (let i = 0; i < 20 && !state.messages.some((m) => /Установите плагин/.test(m)); i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.ok(
+    state.messages.some((message) => /Установите плагин: dsh plugin/.test(message)),
+    `кнопка Установить показывает точную команду: ${JSON.stringify(state.messages)}`
+  );
 });

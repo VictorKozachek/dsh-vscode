@@ -41,11 +41,13 @@ const extraCommands = {
   // #012: выбор primary в multi-root.
   'dsh.choosePrimaryWorkspace': 'DSH: Choose Primary Workspace',
   'dsh.openChat': 'DSH: Open Chat',
+  'dsh.showBoard': 'DSH: Показать доску',
   // #010: откат последней правки DiffService.
   'dsh.revertLastEdit': 'DSH: Revert Last Edit',
   // #014: read-only Kanban-панель.
   'dsh.kanban.refresh': 'DSH: Refresh Kanban',
   'dsh.kanban.openCard': 'DSH: Open Kanban Card',
+  'dsh.kanban.openBoard': 'DSH: Открыть Kanban-доску',
   // #015: отправка диагностики агенту.
   'dsh.reportDiagnostics': 'DSH: Report Diagnostics'
 };
