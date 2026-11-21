@@ -311,6 +311,7 @@ export function App(): ReactElement {
             className={`dsh-panel-tab${panelTab === 'chat' ? ' dsh-panel-tab--active' : ''}`}
             onClick={() => {
               setPanelTab('chat');
+              postToExtension({ type: 'panelTab', tab: 'chat' });
               if (typeof localStorage !== 'undefined') {
                 localStorage.setItem('dsh.panelTab', 'chat');
               }
@@ -326,6 +327,7 @@ export function App(): ReactElement {
             className={`dsh-panel-tab${panelTab === 'board' ? ' dsh-panel-tab--active' : ''}`}
             onClick={() => {
               setPanelTab('board');
+              postToExtension({ type: 'panelTab', tab: 'board' });
               postToExtension({ type: 'showBoard' });
               if (typeof localStorage !== 'undefined') {
                 localStorage.setItem('dsh.panelTab', 'board');

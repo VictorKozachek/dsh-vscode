@@ -320,6 +320,10 @@ export function activate(context: vscode.ExtensionContext): void {
       boardVisible = false;
     },
     onShowBoard: () => runCommand(COMMAND_IDS.showBoard),
+    onPanelTab: (tab) => {
+      void context.globalState?.update(chatTabKey(), tab);
+      chatEditor?.setActiveTab(tab);
+    },
     board: {
       refresh: async () => {
         await kanbanProvider?.refresh();
@@ -358,6 +362,10 @@ export function activate(context: vscode.ExtensionContext): void {
   chatEditor = new ChatEditorController({
     extensionUri: context.extensionUri,
     state: () => currentPanelState(),
+    getActiveTab: () => (context.globalState?.get<string>(chatTabKey()) === 'board' ? 'board' : 'chat'),
+    setActiveTab: (tab) => {
+      void context.globalState?.update(chatTabKey(), tab);
+    },
     log: (line) => log.appendLine(line),
     echo: (text, locale) =>
       locale === 'ru' ? `Эхо: ${text}` : `Echo: ${text}`
@@ -510,6 +518,10 @@ export async function deactivate(): Promise<void> {
 }
 
 /** Состояние панели чата для только что открытого WebView. */
+function chatTabKey(): string {
+  return `dsh.chat.panelTab:${vscode.workspace.workspaceFolders?.[0]?.uri?.fsPath ?? 'global'}`;
+}
+
 function currentPanelState(): Omit<ChatPanelStateDto, 'status'> {
   const configuration = vscode.workspace.getConfiguration('dsh');
   return {
@@ -762,6 +774,7 @@ async function runCommand(command: CommandId): Promise<void> {
   }
   if (command === COMMAND_IDS.showBoard) {
     boardVisible = true;
+    chatEditor?.setActiveTab('board');
     await chatEditor?.open(vscode.ViewColumn.Beside);
     await kanbanProvider?.refresh();
     await postKanbanBoard();

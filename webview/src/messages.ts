@@ -75,6 +75,7 @@ export const WEBVIEW_MESSAGE_TYPES = [
   'retryChat',
   'settingsApply',
   'showBoard',
+  'panelTab',
   'boardRefresh',
   'boardInstall',
   'boardOpenCard',
@@ -186,6 +187,7 @@ export type WebviewToExtension =
   | { readonly type: 'retryChat' }
   | { readonly type: 'settingsApply'; readonly values: Readonly<Record<string, unknown>> }
   | { readonly type: 'showBoard' }
+  | { readonly type: 'panelTab'; readonly tab: 'chat' | 'board' }
   | { readonly type: 'boardRefresh' }
   | { readonly type: 'boardInstall' }
   | { readonly type: 'boardOpenCard'; readonly path: string }

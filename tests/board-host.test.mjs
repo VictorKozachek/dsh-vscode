@@ -74,3 +74,22 @@ test('большая панель: постоянный tab-bar Chat/Board и к
   assert.match(editor, /type: 'panelMode'/);
   assert.match(editor, /boardAvailable/);
 });
+
+test('persistence вкладки: host globalState, panelMode не перетирает localStorage', async () => {
+  const app = await readFile(new URL('../webview/src/App.tsx', import.meta.url), 'utf8');
+  assert.match(app, /type: 'panelTab'/);
+  assert.match(app, /setPanelTab\(message\.activeTab\)/);
+
+  const extension = await readFile(new URL('../extension/src/extension.ts', import.meta.url), 'utf8');
+  assert.match(extension, /dsh\.chat\.panelTab:/);
+  assert.match(extension, /getActiveTab:/);
+  assert.match(extension, /setActiveTab:/);
+  assert.match(extension, /onPanelTab/);
+
+  const editor = await readFile(
+    new URL('../extension/src/views/chatEditor.ts', import.meta.url),
+    'utf8'
+  );
+  assert.match(editor, /getActiveTab\?\.\(\) \?\?/);
+  assert.match(editor, /setActiveTab\(tab: 'chat' \| 'board'\)/);
+});

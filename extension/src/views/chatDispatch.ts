@@ -77,6 +77,7 @@ export interface ChatDispatchOptions {
   /** Доска Kanban (#036). */
   readonly board?: BoardDispatchPort | undefined;
   readonly onShowBoard?: (() => Promise<void> | void) | undefined;
+  readonly onPanelTab?: ((tab: 'chat' | 'board') => Promise<void> | void) | undefined;
 }
 
 /**
@@ -132,6 +133,10 @@ export async function dispatchWebviewMessage(
   }
   if (message.kind === 'showBoard') {
     await options.onShowBoard?.();
+    return;
+  }
+  if (message.kind === 'panelTab') {
+    await options.onPanelTab?.(message.tab);
     return;
   }
   if (message.kind === 'settingsApply') {

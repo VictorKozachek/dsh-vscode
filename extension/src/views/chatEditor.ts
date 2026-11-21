@@ -37,6 +37,8 @@ export interface ChatEditorOptions {
   readonly chatSession?: ChatSessionDispatchPort | undefined;
   readonly settings?: SettingsDispatchPort | undefined;
   readonly echo?: ((text: string, locale: 'ru' | 'en') => string) | undefined;
+  readonly getActiveTab?: (() => 'chat' | 'board') | undefined;
+  readonly setActiveTab?: ((tab: 'chat' | 'board') => void) | undefined;
 }
 
 interface PanelState {
@@ -56,11 +58,12 @@ export class ChatEditorController implements vscode.Disposable {
   #state: PanelState = { sessionId: null };
   #lastTitle: string | null = null;
   #boardAvailable = false;
-  #activeTab: 'chat' | 'board' = 'chat';
+  #activeTab: 'chat' | 'board';
   #disposed = false;
 
   constructor(options: ChatEditorOptions) {
     this.#options = options;
+    this.#activeTab = options.getActiveTab?.() ?? 'chat';
     this.#session = new ChatSession({ echo: options.echo });
     this.setPorts({
       chat: options.chat,
@@ -69,6 +72,11 @@ export class ChatEditorController implements vscode.Disposable {
       chatSession: options.chatSession,
       settings: options.settings
     });
+  }
+
+  setActiveTab(tab: 'chat' | 'board'): void {
+    this.#activeTab = tab;
+    this.#options.setActiveTab?.(tab);
   }
 
   /** Подключить/сменить компоненты активного рантайма (как у сайдбара). */
@@ -235,15 +243,20 @@ export class ChatEditorController implements vscode.Disposable {
     if (message.kind === 'ready') {
       this.#syncChat();
     }
-    if (message.kind === 'ready' || message.kind === 'showBoard') {
+    if (message.kind === 'panelTab') {
+      this.#activeTab = message.tab;
+      this.#options.setActiveTab?.(message.tab);
+    }
+    if (message.kind === 'ready' || message.kind === 'showBoard' || message.kind === 'panelTab') {
       if (message.kind === 'showBoard') {
         this.#activeTab = 'board';
+        this.#options.setActiveTab?.('board');
       }
       await this.post({
         type: 'panelMode',
         editor: true,
         boardAvailable: this.#boardAvailable,
-        activeTab: this.#activeTab
+        activeTab: this.#options.getActiveTab?.() ?? this.#activeTab
       });
     }
   }
