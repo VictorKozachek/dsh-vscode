@@ -319,6 +319,7 @@ export function activate(context: vscode.ExtensionContext): void {
     onViewDisposed: () => {
       boardVisible = false;
     },
+    onShowBoard: () => runCommand(COMMAND_IDS.showBoard),
     board: {
       refresh: async () => {
         await kanbanProvider?.refresh();

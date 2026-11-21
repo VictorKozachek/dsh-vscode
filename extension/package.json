@@ -356,6 +356,11 @@
           "command": "dsh.sessions.delete",
           "when": "view == dsh.sessions && viewItem =~ /^dshSession/",
           "group": "9_danger@1"
+        },
+        {
+          "command": "dsh.showBoard",
+          "when": "view == dsh.kanban && viewItem == dshKanbanCard",
+          "group": "inline"
         }
       ]
     }

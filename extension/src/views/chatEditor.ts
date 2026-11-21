@@ -55,6 +55,8 @@ export class ChatEditorController implements vscode.Disposable {
   #panel: vscode.WebviewPanel | undefined;
   #state: PanelState = { sessionId: null };
   #lastTitle: string | null = null;
+  #boardAvailable = false;
+  #activeTab: 'chat' | 'board' = 'chat';
   #disposed = false;
 
   constructor(options: ChatEditorOptions) {
@@ -121,6 +123,10 @@ export class ChatEditorController implements vscode.Disposable {
 
   /** Сообщение из общего ChatController → в панель (broadcast). */
   async post(message: ExtensionMessage): Promise<void> {
+    if (message.type === 'boardOpen') {
+      this.#boardAvailable = true;
+      this.#activeTab = 'board';
+    }
     if (message.type === 'chatSession') {
       const title = message.session.title;
       this.#state = { sessionId: message.session.sessionId };
@@ -228,6 +234,17 @@ export class ChatEditorController implements vscode.Disposable {
     });
     if (message.kind === 'ready') {
       this.#syncChat();
+    }
+    if (message.kind === 'ready' || message.kind === 'showBoard') {
+      if (message.kind === 'showBoard') {
+        this.#activeTab = 'board';
+      }
+      await this.post({
+        type: 'panelMode',
+        editor: true,
+        boardAvailable: this.#boardAvailable,
+        activeTab: this.#activeTab
+      });
     }
   }
 }

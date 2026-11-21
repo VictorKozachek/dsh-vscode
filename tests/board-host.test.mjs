@@ -47,3 +47,30 @@ test('баннер плагина живёт в App (до перезагрузк
   const postAt = extension.indexOf('await postKanbanBoard();');
   assert.ok(focusAt !== -1 && postAt !== -1 && focusAt < postAt, 'фокус до boardOpen');
 });
+
+test('большая панель: постоянный tab-bar Chat/Board и кнопка в шапке', async () => {
+  const app = await readFile(new URL('../webview/src/App.tsx', import.meta.url), 'utf8');
+  assert.match(app, /editorMode/);
+  assert.match(app, /case 'panelMode'/);
+  assert.match(app, /dsh-panel-tabs--persistent/);
+  assert.match(app, /role="tablist"/);
+  assert.match(app, /aria-selected=\{panelTab === 'chat'\}/);
+  assert.match(app, /aria-selected=\{panelTab === 'board'\}/);
+  assert.match(app, /disabled=\{!boardAvailable\}/);
+  assert.match(app, /localStorage\.getItem\('dsh\.panelTab'\)/);
+  assert.match(app, /type: 'showBoard'/);
+
+  const header = await readFile(
+    new URL('../webview/src/components/Header.tsx', import.meta.url),
+    'utf8'
+  );
+  assert.match(header, /onShowBoard/);
+  assert.match(header, /Показать доску/);
+
+  const editor = await readFile(
+    new URL('../extension/src/views/chatEditor.ts', import.meta.url),
+    'utf8'
+  );
+  assert.match(editor, /type: 'panelMode'/);
+  assert.match(editor, /boardAvailable/);
+});

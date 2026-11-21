@@ -44,6 +44,8 @@ export function App(): ReactElement {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsValues, setSettingsValues] = useState<Readonly<Record<string, unknown>>>({});
   const [boardData, setBoardData] = useState<BoardDataDto | null>(null);
+  const [editorMode, setEditorMode] = useState(false);
+  const [boardAvailable, setBoardAvailable] = useState(false);
   const [panelTab, setPanelTab] = useState<'chat' | 'board'>(() => {
     if (typeof localStorage === 'undefined') {
       return 'chat';
@@ -146,8 +148,15 @@ export function App(): ReactElement {
           setSettingsOpen(true);
           break;
         }
+        case 'panelMode': {
+          setEditorMode(message.editor);
+          setBoardAvailable(message.boardAvailable);
+          setPanelTab(message.activeTab);
+          break;
+        }
         case 'boardOpen': {
           setBoardData(message.data as never);
+          setBoardAvailable(true);
           setPanelTab('board');
           if (typeof localStorage !== 'undefined') {
             localStorage.setItem('dsh.panelTab', 'board');
@@ -293,6 +302,61 @@ export function App(): ReactElement {
 
   return (
     <main className="dsh-panel">
+      {editorMode ? (
+        <div className="dsh-panel-tabs dsh-panel-tabs--persistent" role="tablist" aria-label="Панель DSH">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={panelTab === 'chat'}
+            className={`dsh-panel-tab${panelTab === 'chat' ? ' dsh-panel-tab--active' : ''}`}
+            onClick={() => {
+              setPanelTab('chat');
+              if (typeof localStorage !== 'undefined') {
+                localStorage.setItem('dsh.panelTab', 'chat');
+              }
+            }}
+          >
+            Чат
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={panelTab === 'board'}
+            disabled={!boardAvailable}
+            className={`dsh-panel-tab${panelTab === 'board' ? ' dsh-panel-tab--active' : ''}`}
+            onClick={() => {
+              setPanelTab('board');
+              postToExtension({ type: 'showBoard' });
+              if (typeof localStorage !== 'undefined') {
+                localStorage.setItem('dsh.panelTab', 'board');
+              }
+            }}
+          >
+            Доска
+            {boardData?.plugin.installed ? (
+              <span className="dsh-panel-tab__badge" title="dsh-kanban активен">
+                плагин
+              </span>
+            ) : null}
+          </button>
+        </div>
+      ) : null}
+      {editorMode && panelTab === 'board' ? (
+        boardData === null ? (
+          <p className="dsh-panel-tab__hint">Доска ещё не загружена. Нажмите «Доска» в шапке или дождитесь обновления.</p>
+        ) : (
+          <Board
+            data={boardData}
+            onRefresh={() => postToExtension({ type: 'boardRefresh' })}
+            onInstall={() => postToExtension({ type: 'boardInstall' })}
+            onOpenCard={(card) => postToExtension({ type: 'boardOpenCard', path: card.path })}
+            onCreateBoard={() => postToExtension({ type: 'boardCreate' })}
+            pluginBannerHidden={boardPluginHidden}
+            onHidePlugin={() => setBoardPluginHidden(true)}
+          />
+        )
+      ) : (
+        <>
       <Header
         t={t}
         workspaceName={panel?.workspaceName ?? t('state.noWorkspace')}
@@ -304,6 +368,10 @@ export function App(): ReactElement {
         sessionStatus={session?.status}
         sessionModel={session?.model}
         sessionPreset={session?.preset}
+        onShowBoard={() => {
+          postToExtension({ type: 'showBoard' });
+          setPanelTab('board');
+        }}
       />
       {feed.status === 'error' || session?.status === 'error' || session?.status === 'offline' ? (
         <div className="dsh-banner" role="alert">
@@ -334,7 +402,9 @@ export function App(): ReactElement {
         disabled={session !== null && session.sessionId === null}
         onCreateSession={openNewSession}
       />
-      {boardData === null ? null : (
+        </>
+      )}
+      {!editorMode && boardData !== null ? (
         <div className="dsh-modal-backdrop" role="dialog" aria-label="Kanban">
           <div className="dsh-modal dsh-modal--wide">
             <div className="dsh-panel-tabs" role="tablist" aria-label="Панель DSH">
@@ -396,7 +466,7 @@ export function App(): ReactElement {
             )}
           </div>
         </div>
-      )}
+      ) : null}
       {settingsOpen ? (
         <div className="dsh-modal-backdrop" role="dialog" aria-label="DSH settings">
           <div className="dsh-modal">
