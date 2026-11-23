@@ -17,6 +17,8 @@ export interface HeaderProps {
   /** Модель и пресет активной сессии (#024). */
   readonly sessionModel?: string | undefined;
   readonly sessionPreset?: string | undefined;
+  /** Открыть вкладку Board большой панели (#032). */
+  readonly onShowBoard?: (() => void) | undefined;
 }
 
 /** Шапка панели: имя воркспейса, модель, sandbox, кнопка «Стоп». */
@@ -30,12 +32,23 @@ export function Header({
   sessionTitle,
   sessionStatus,
   sessionModel,
-  sessionPreset
+  sessionPreset,
+  onShowBoard
 }: HeaderProps): ReactElement {
   return (
     <header className="dsh-header">
       <div className="dsh-header__row">
         <h1 className="dsh-header__title">{t('panel.title')}</h1>
+        {onShowBoard === undefined ? null : (
+          <button
+            type="button"
+            className="dsh-button"
+            onClick={onShowBoard}
+            aria-label="Показать доску"
+          >
+            Доска
+          </button>
+        )}
         <button
           type="button"
           className="dsh-button dsh-button--stop"
