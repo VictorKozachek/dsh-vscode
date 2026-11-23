@@ -9,6 +9,7 @@ export const Uri = {
   parse: (value) => ({ path: value, fsPath: value, toString: () => value })
 };
 
+
 export class EventEmitter {
   constructor() {
     this.listeners = new Set();
@@ -34,12 +35,19 @@ export class RelativePattern {
   }
 }
 
+
 export const workspace = {
   workspaceFolders: [],
   fs: {
     async readFile() {
       return new TextEncoder().encode('<html><body></body></html>');
     }
+  },
+  async findFiles(pattern) {
+    const root = pattern.base?.fsPath ?? '';
+    return (workspace.files ?? []).map((file) => ({
+      fsPath: root === '' ? file : `${root}/${file}`
+    }));
   }
 };
 
@@ -92,3 +100,4 @@ export default {
   RelativePattern,
   window
 };
+
