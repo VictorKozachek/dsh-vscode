@@ -226,3 +226,18 @@ test('bucketOf: «вчера» — календарный вчерашний д�
   assert.equal(bucketOf(new Date(2026, 10, 12, 23, 59, 0).toISOString(), now), 'yesterday');
   assert.equal(bucketOf(new Date(2026, 10, 11, 23, 59, 0).toISOString(), now), 'earlier');
 });
+
+test('sessionLabel: id с префиксом session- не попадает в имя', () => {
+  assert.equal(
+    sessionLabel({ id: 'session-6b8d090d-8852-4f60', workspaceId: 'ws', updatedAt: '' }),
+    'Сессия 6b8d090d'
+  );
+  assert.equal(
+    sessionLabel({ id: 'session-6b8d', workspaceId: 'ws', title: '  ', updatedAt: '' }),
+    'Сессия 6b8d'
+  );
+  assert.equal(
+    sessionLabel({ id: 'session-6b8d', workspaceId: 'ws', title: 'Оркестратор', updatedAt: '' }),
+    'Оркестратор'
+  );
+});
