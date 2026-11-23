@@ -37,6 +37,7 @@ import { registerKanban, type KanbanProvider, KANBAN_OPEN_COMMAND } from './view
 import { groupKanbanCards, parseKanbanCard, KANBAN_COLUMNS } from './views/kanban';
 import { detectKanbanPlugin } from './views/kanbanPlugin';
 import { runCardAction } from './kanban/actions';
+import { selectCardFile } from './kanban/lookup';
 import { dispatchNotices } from './kanban/dispatcher';
 import type { KanbanCard } from './views/kanban';
 import { isKanbanBoardAvailable } from './views/kanbanAvailability';
@@ -788,35 +789,29 @@ async function kanbanRepoRoot(): Promise<string> {
   return vscode.workspace.workspaceFolders?.[0]?.uri?.fsPath ?? process.cwd();
 }
 
-function cardRepoRoot(cardPath: string): string | null {
-  const marker = `${path.sep}.kanban${path.sep}`;
-  const index = cardPath.indexOf(marker);
-  return index === -1 ? null : cardPath.slice(0, index);
-}
-
-async function kanbanCard(cardId: string): Promise<{ card: KanbanCard; root: string } | null> {
+async function kanbanCard(
+  cardId: string
+): Promise<{ card: KanbanCard; root: string; workspaceRoot: string } | null> {
   // Сырые файлы, а не слитая модель: mergeKanbanCards уже потерял бы дубли id.
   const findFiles = (vscode.workspace as { findFiles?: unknown }).findFiles;
   if (typeof findFiles !== 'function') {
     return null;
   }
   const files = await vscode.workspace.findFiles('**/.kanban/tasks/*.md');
-  const matches = files.filter((uri) => path.basename(uri.fsPath, '.md') === cardId);
-  const roots = new Set(
-    matches.map((uri) => cardRepoRoot(uri.fsPath)).filter((root): root is string => root !== null)
+  const matches = files
+    .filter((uri) => path.basename(uri.fsPath, '.md') === cardId)
+    .map((uri) => uri.fsPath);
+  const workspaceRoots = (vscode.workspace.workspaceFolders ?? []).map(
+    (folder) => folder.uri.fsPath
   );
-  if (roots.size !== 1) {
-    // Нет карточки или одинаковый id в разных корнях — не угадываем.
+  const selected = selectCardFile(matches, workspaceRoots);
+  if (selected === null) {
+    // Нет карточки или id в разных workspace-корнях — не угадываем.
     return null;
   }
-  const [uri] = matches;
-  const root = [...roots][0];
-  if (uri === undefined || root === undefined) {
-    return null;
-  }
-  const raw = await readFile(uri.fsPath, 'utf8');
-  const card = parseKanbanCard(raw, uri.fsPath);
-  return { card, root };
+  const raw = await readFile(selected.filePath, 'utf8');
+  const card = parseKanbanCard(raw, selected.filePath);
+  return { card, root: selected.cardRoot, workspaceRoot: selected.workspaceRoot };
 }
 
 async function kanbanOwner(_cardId: string, card: KanbanCard, repoRoot: string): Promise<string | undefined> {
@@ -849,9 +844,12 @@ async function runKanbanAction(
   action: 'promote' | 'backlog' | 'merge' | 'newTask',
   title?: string
 ): Promise<void> {
-  const boardRoot = vscode.workspace.workspaceFolders?.[0]?.uri?.fsPath ?? (await kanbanRepoRoot());
   const located = id === undefined ? null : await kanbanCard(id);
-  const repoRoot = located?.root ?? (await kanbanRepoRoot());
+  const boardRoot =
+    located?.workspaceRoot ??
+    vscode.workspace.workspaceFolders?.[0]?.uri?.fsPath ??
+    (await kanbanRepoRoot());
+  const repoRoot = located?.root ?? boardRoot;
   // task-commit.sh запускается только из основного чекаута, а карточка ready
   // живёт в worktrees/<id> — для merge берём корень доски.
   const commandRoot = action === 'merge' ? boardRoot : repoRoot;
