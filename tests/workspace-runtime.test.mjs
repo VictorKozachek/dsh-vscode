@@ -61,7 +61,8 @@ test('A→B→A на реальном DshBridge: grace, processCount, teardown',
       runtimes.set(folder.id, runtime);
       return runtime;
     },
-    // Запас больше задержек параллельного прогона (#031 b09bffb).
+    // Запас больше любых задержек полного параллельного прогона: иначе под
+    // нагрузкой grace истекает между activate(A→B→A) и A пересоздаётся.
     graceMs: 3000,
     debounceMs: 0
   });
