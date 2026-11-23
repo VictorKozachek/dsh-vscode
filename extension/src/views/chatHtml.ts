@@ -142,7 +142,9 @@ export type WebviewMessage =
   | { readonly kind: 'boardNewTask' }
   | { readonly kind: 'boardAction'; readonly id: string; readonly action: 'promote' | 'backlog' | 'merge' }
   | { readonly kind: 'boardOpenBranch'; readonly id: string; readonly branch: string }
-  | { readonly kind: 'boardOpenDiff'; readonly path: string };
+  | { readonly kind: 'boardOpenDiff'; readonly path: string }
+  | { readonly kind: 'showBoard' }
+  | { readonly kind: 'panelTab'; readonly tab: 'chat' | 'board' };
 
 /** Типы сообщений WebView → extension (для проверки паритета с webview/). */
 export const WEBVIEW_MESSAGE_TYPES = [
@@ -165,7 +167,9 @@ export const WEBVIEW_MESSAGE_TYPES = [
   'boardNewTask',
   'boardAction',
   'boardOpenBranch',
-  'boardOpenDiff'
+  'boardOpenDiff',
+  'showBoard',
+  'panelTab'
 ] as const;
 
 /** Статус потока ответа в панели. */
@@ -230,7 +234,13 @@ export type ExtensionMessage =
   | { readonly type: 'composerDraft'; readonly text: string }
   | { readonly type: 'replaceFeed'; readonly records: readonly FeedRecordDto[] }
   | { readonly type: 'settingsOpen'; readonly values: Readonly<Record<string, unknown>> }
-  | { readonly type: 'boardOpen'; readonly data: BoardDataDto };
+  | { readonly type: 'boardOpen'; readonly data: BoardDataDto }
+  | {
+      readonly type: 'panelMode';
+      readonly editor: boolean;
+      readonly boardAvailable: boolean;
+      readonly activeTab: 'chat' | 'board';
+    };
 
 /**
  * Разбирает сообщение из WebView. Возвращает `null`, если сообщение не по
@@ -281,6 +291,16 @@ export function parseWebviewMessage(raw: unknown): WebviewMessage | null {
   }
   if (type === 'retryChat') {
     return { kind: 'retryChat' };
+  }
+  if (type === 'showBoard') {
+    return { kind: 'showBoard' };
+  }
+  if (type === 'panelTab') {
+    const tab = record['tab'];
+    if (tab !== 'chat' && tab !== 'board') {
+      return null;
+    }
+    return { kind: 'panelTab', tab };
   }
   if (type === 'settingsApply') {
     const values = record['values'];
@@ -558,7 +578,9 @@ export class ChatSession {
       message.kind === 'boardNewTask' ||
       message.kind === 'boardAction' ||
       message.kind === 'boardOpenBranch' ||
-      message.kind === 'boardOpenDiff'
+      message.kind === 'boardOpenDiff' ||
+      message.kind === 'showBoard' ||
+      message.kind === 'panelTab'
     ) {
       return [];
     }

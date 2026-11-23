@@ -682,3 +682,34 @@ body {
   max-height: 88vh;
   overflow: auto;
 }
+.dsh-panel-tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border-bottom: 1px solid var(--vscode-panel-border);
+  margin-bottom: 8px;
+}
+.dsh-panel-tab {
+  padding: 4px 10px;
+  background: transparent;
+  border: none;
+  border-bottom: 2px solid transparent;
+  color: var(--vscode-foreground);
+  cursor: pointer;
+}
+.dsh-panel-tab--active {
+  border-bottom-color: var(--vscode-focusBorder);
+  font-weight: 600;
+}
+.dsh-panel-tab__badge {
+  margin-left: 6px;
+  font-size: 0.75em;
+  padding: 1px 5px;
+  border-radius: 8px;
+  background: var(--vscode-badge-background);
+  color: var(--vscode-badge-foreground);
+}
+.dsh-panel-tab__hint {
+  color: var(--vscode-descriptionForeground);
+  padding: 12px;
+}

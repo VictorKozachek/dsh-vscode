@@ -1,4 +1,4 @@
-/** Минимальный vscode для unit-теста ChatViewProvider без extension host. */
+/** Минимальный vscode для unit-тестов без extension host. */
 export const Uri = {
   joinPath: (base, ...parts) => ({
     ...base,
@@ -8,6 +8,8 @@ export const Uri = {
   }),
   parse: (value) => ({ path: value, fsPath: value, toString: () => value })
 };
+
+
 export class EventEmitter {
   constructor() {
     this.listeners = new Set();
@@ -32,6 +34,8 @@ export class RelativePattern {
     this.pattern = pattern;
   }
 }
+
+
 export const workspace = {
   workspaceFolders: [],
   fs: {
@@ -46,6 +50,54 @@ export const workspace = {
     }));
   }
 };
-export const window = { createTreeView: () => ({ dispose() {} }) };
-export const ViewColumn = { Active: -1, Beside: -2 };
-export default { Uri, workspace, ViewColumn, EventEmitter, TreeItem, RelativePattern, window };
+
+export const ViewColumn = { Active: -1, Beside: -2, One: 1, Two: 2 };
+
+export const window = {
+  createTreeView: () => ({ dispose() {} }),
+  createWebviewPanel(viewType, title, column, options) {
+    const panel = {
+      viewType,
+      title,
+      column,
+      options,
+      messages: [],
+      webview: {
+        options: {},
+        html: '',
+        cspSource: 'vscode-resource:',
+        asWebviewUri: (uri) => uri,
+        postMessage: async (message) => {
+          panel.messages.push(message);
+          return true;
+        },
+        onDidReceiveMessage(listener) {
+          panel.listener = listener;
+          return { dispose() {} };
+        }
+      },
+      reveal(columnValue, preserveFocus) {
+        panel.revealArgs = [columnValue, preserveFocus];
+      },
+      onDidDispose(listener) {
+        panel.disposeListener = listener;
+        return { dispose() {} };
+      },
+      dispose() {
+        panel.disposed = true;
+      }
+    };
+    return panel;
+  }
+};
+
+export default {
+  Uri,
+  workspace,
+  ViewColumn,
+  EventEmitter,
+  TreeItem,
+  RelativePattern,
+  window
+};
+

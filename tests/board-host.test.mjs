@@ -69,3 +69,87 @@ test('Board: действия задач и новая задача отправ
   assert.match(extension, /\.watcher-state\.json/, 'совместимое состояние');
   assert.match(extension, /if \(plugin\.installed\)/, 'при плагине дублей нет');
 });
+
+test('большая панель: постоянный tab-bar Chat/Board и кнопка в шапке', async () => {
+  const app = await readFile(new URL('../webview/src/App.tsx', import.meta.url), 'utf8');
+  assert.match(app, /editorMode/);
+  assert.match(app, /case 'panelMode'/);
+  assert.match(app, /dsh-panel-tabs--persistent/);
+  assert.match(app, /role="tablist"/);
+  assert.match(app, /aria-selected=\{panelTab === 'chat'\}/);
+  assert.match(app, /aria-selected=\{panelTab === 'board'\}/);
+  assert.match(app, /boardAvailable \? \(/);
+  assert.match(app, /localStorage\.getItem\('dsh\.panelTab'\)/);
+  assert.match(app, /type: 'showBoard'/);
+
+  const header = await readFile(
+    new URL('../webview/src/components/Header.tsx', import.meta.url),
+    'utf8'
+  );
+  assert.match(header, /onShowBoard/);
+  assert.match(header, /Показать доску/);
+
+  const editor = await readFile(
+    new URL('../extension/src/views/chatEditor.ts', import.meta.url),
+    'utf8'
+  );
+  assert.match(editor, /type: 'panelMode'/);
+  assert.match(editor, /boardAvailable/);
+});
+
+test('persistence вкладки: host globalState, panelMode не перетирает localStorage', async () => {
+  const app = await readFile(new URL('../webview/src/App.tsx', import.meta.url), 'utf8');
+  assert.match(app, /type: 'panelTab'/);
+  assert.match(app, /setPanelTab\(message\.activeTab\)/);
+
+  const extension = await readFile(new URL('../extension/src/extension.ts', import.meta.url), 'utf8');
+  assert.match(extension, /dsh\.chat\.panelTab:/);
+  assert.match(extension, /getActiveTab:/);
+  assert.match(extension, /setActiveTab:/);
+  assert.match(extension, /onPanelTab/);
+
+  const editor = await readFile(
+    new URL('../extension/src/views/chatEditor.ts', import.meta.url),
+    'utf8'
+  );
+  assert.match(editor, /getActiveTab\?\.\(\) \?\?/);
+  assert.match(editor, /setActiveTab\(tab: 'chat' \| 'board'\)/);
+});
+
+test('reload с активной Board-вкладкой подгружает доску на ready', async () => {
+  const editor = await readFile(
+    new URL('../extension/src/views/chatEditor.ts', import.meta.url),
+    'utf8'
+  );
+  assert.match(editor, /onBoardRequested/);
+  assert.match(editor, /message\.kind === 'ready' && activeTab === 'board'/);
+  assert.match(editor, /await this\.#options\.onBoardRequested\?\.\(\)/);
+
+  const extension = await readFile(new URL('../extension/src/extension.ts', import.meta.url), 'utf8');
+  assert.match(extension, /onBoardRequested: async \(\) =>/);
+  assert.match(extension, /await postKanbanBoard\(\)/);
+});
+
+test('persistence панели: webview.setState sessionId и restore без reload html', async () => {
+  const api = await readFile(new URL('../webview/src/vscodeApi.ts', import.meta.url), 'utf8');
+  assert.match(api, /setWebviewState/);
+  assert.match(api, /setState\?\./);
+  const app = await readFile(new URL('../webview/src/App.tsx', import.meta.url), 'utf8');
+  assert.match(app, /setWebviewState\(\{ sessionId: message\.session\.sessionId \}\)/);
+
+  const editor = await readFile(
+    new URL('../extension/src/views/chatEditor.ts', import.meta.url),
+    'utf8'
+  );
+  assert.match(editor, /restoreSession/);
+  assert.match(editor, /this\.#pendingSessionId = this\.#state\.sessionId/);
+  assert.match(editor, /await this\.#options\.restoreSession\(sessionId\)/);
+  const open = editor.slice(editor.indexOf('async open('), editor.indexOf('async post('));
+  assert.ok(!open.includes('webview.html ='), 'открытая панель не перерисовывается');
+});
+
+test('dsh.chat.editorOpen=always открывает панель на активации рантайма', async () => {
+  const extension = await readFile(new URL('../extension/src/extension.ts', import.meta.url), 'utf8');
+  assert.match(extension, /shouldOpenEditorPanel\(openMode, 'activate'\)/);
+  assert.match(extension, /preserveFocus: true/);
+});
