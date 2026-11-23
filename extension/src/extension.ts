@@ -4,7 +4,13 @@ import path from 'node:path';
 import * as vscode from 'vscode';
 import { PROTOCOL_VERSION } from '@dsh-vscode/protocol';
 import { ChatViewProvider } from './views/chatViewProvider';
-import { notifySessionsManagerChanged, registerSessionsView } from './views/sessionsView';
+import {
+  notifySessionsManagerChanged,
+  notifyStoredSessionsChanged,
+  openSessionHistory,
+  registerSessionsView
+} from './views/sessionsView';
+import { SessionStore } from './sessions/store';
 import type { ChatPanelStateDto } from './views/chatHtml';
 import {
   ChatEditorController,
@@ -106,6 +112,7 @@ let activeWorkspace: ResolvedWorkspace | null = null;
 let activeRuntime: DshWorkspaceRuntime | undefined;
 let contextInspector: ContextInspectorProvider | undefined;
 let chatViewProvider: ChatViewProvider | undefined;
+const sessionStore = new SessionStore();
 let chatEditor: ChatEditorController | undefined;
 let kanbanProvider: KanbanProvider | undefined;
 
@@ -551,6 +558,31 @@ export function activate(context: vscode.ExtensionContext): void {
       log: (line) => {
         log.appendLine(line);
       },
+      getStoredSessions: async () => {
+        const workspacePath = vscode.workspace.workspaceFolders?.[0]?.uri?.fsPath;
+        if (workspacePath === undefined) {
+          return [];
+        }
+        const result = await sessionStore.list(workspacePath);
+        for (const warning of result.warnings) {
+          log.appendLine(`сессии: ${warning}`);
+        }
+        return result.sessions.map((session) => session.summary);
+      },
+      openTranscript: async (sessionId) => {
+        const workspacePath = vscode.workspace.workspaceFolders?.[0]?.uri?.fsPath;
+        if (workspacePath === undefined) {
+          throw new Error('нет открытого воркспейса');
+        }
+        const transcript = await sessionStore.transcript(workspacePath, sessionId);
+        if (transcript === null) {
+          throw new Error('история сессии не найдена');
+        }
+        const text = transcript.messages
+          .map((message) => `${message.role === 'user' ? 'Пользователь' : 'Ассистент'}: ${message.text}`)
+          .join('\n\n');
+        await openSessionHistory(sessionId, text);
+      },
       onSessionSelected: async () => {
         const mode = vscode.workspace
           .getConfiguration('dsh')
@@ -563,6 +595,15 @@ export function activate(context: vscode.ExtensionContext): void {
   );
 
   void refreshWorkspaceIdentity();
+  const stopSessionStoreWatch = sessionStore.watch(
+    () => {
+      notifyStoredSessionsChanged();
+    },
+    300,
+    vscode.workspace.workspaceFolders?.[0]?.uri?.fsPath
+  );
+  context.subscriptions.push({ dispose: stopSessionStoreWatch });
+
   context.subscriptions.push(
     vscode.workspace.onDidChangeWorkspaceFolders(() => {
       // До перерезолва показываем имя из новых папок, не старое.
