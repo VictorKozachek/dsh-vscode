@@ -36,6 +36,8 @@ export interface SessionsViewOptions {
   readonly getStoredSessions?: (() => Promise<readonly DshSessionSummary[]>) | undefined;
   /** Открыть read-only историю сессии из хранилища (#025). */
   readonly openTranscript?: ((sessionId: string) => Promise<void>) | undefined;
+  /** Выбор сессии в списке — хук для большого чата (#032). */
+  readonly onSessionSelected?: ((sessionId: string) => void) | undefined;
 }
 
 const HISTORY_SCHEME = 'dsh-session-history';
@@ -60,6 +62,16 @@ export async function openSessionHistory(sessionId: string, text: string): Promi
     vscode.Uri.parse(`${HISTORY_SCHEME}:/${sessionId}`)
   );
   await vscode.window.showTextDocument(document, { preview: false });
+}
+
+/** Сессия выбрана в списке — хук для большого чата (#032). */
+export interface SessionsViewSelectionOptions {
+  readonly onSessionSelected?: ((sessionId: string) => void) | undefined;
+}
+
+/** Выбор сессии в списке — хук для большого чата (#032). */
+export interface SessionsViewOptionsExtra {
+  readonly onSessionSelected?: ((sessionId: string) => void) | undefined;
 }
 
 type TreeNode = SessionsNode;
@@ -203,12 +215,14 @@ export function registerSessionsView(
     vscode.commands.registerCommand(SESSIONS_COMMANDS.select, async (sessionId: unknown) => {
       if (typeof sessionId === 'string' && sessionId !== '') {
         await controller.select(sessionId);
+        options.onSessionSelected?.(sessionId);
       }
     }),
     vscode.commands.registerCommand(SESSIONS_COMMANDS.resume, async (node: unknown) => {
       const sessionId = idOf(node);
       if (sessionId !== undefined) {
         await controller.select(sessionId);
+        options.onSessionSelected?.(sessionId);
       }
     }),
     vscode.commands.registerCommand(SESSIONS_COMMANDS.stop, async () => {

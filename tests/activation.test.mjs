@@ -91,6 +91,7 @@ function createFakeVscode({ settings = {} } = {}) {
       }
     },
     env: { language: 'ru' },
+    ViewColumn: { Active: -1, Beside: -2, One: 1, Two: 2 },
     window: {
       createStatusBarItem(id, alignment, priority) {
         const item = {
@@ -168,6 +169,47 @@ function createFakeVscode({ settings = {} } = {}) {
       async showInputBox() {
         return undefined;
       },
+      createWebviewPanel(viewType, title, column, options) {
+        const panel = {
+          viewType,
+          title,
+          column,
+          options,
+          webview: {
+            options: {},
+            html: '',
+            cspSource: 'vscode-resource:',
+            asWebviewUri: (uri) => uri,
+            postMessage: async (message) => {
+              state.panelMessages ??= [];
+              state.panelMessages.push(message);
+              return true;
+            },
+            onDidReceiveMessage(listener) {
+              panel.webview.listener = listener;
+              return { dispose() {} };
+            }
+          },
+          reveal(column, preserveFocus) {
+            panel.revealArgs = [column, preserveFocus];
+          },
+          onDidDispose(listener) {
+            panel.disposeListener = listener;
+            return { dispose() {} };
+          },
+          dispose() {
+            panel.disposed = true;
+          }
+        };
+        state.webviewPanels ??= [];
+        state.webviewPanels.push(panel);
+        return panel;
+      },
+      registerWebviewPanelSerializer(viewType, serializer) {
+        state.panelSerializers ??= new Map();
+        state.panelSerializers.set(viewType, serializer);
+        return { dispose() {} };
+      }
     },
     commands: {
       registerCommand(id, handler) {
@@ -282,6 +324,12 @@ function resolveChatView(state) {
     }
   };
   provider.resolveWebviewView(view);
+  // Настоящий webview присылает ready; без него provider держит сообщения в
+  // очереди (гонка resolve→ready, #036).
+  const listener = state.webviewListeners.at(-1);
+  if (typeof listener === 'function') {
+    void listener({ type: 'ready' });
+  }
   return view;
 }
 
@@ -391,9 +439,11 @@ test('активация: все команды каркаса зарегист�
   const commandIds = [...state.commands.keys()].sort();
   assert.deepEqual(commandIds, [
     'dsh.choosePrimaryWorkspace',
+    'dsh.kanban.openBoard',
     'dsh.kanban.openCard',
     'dsh.kanban.refresh',
     'dsh.newSession',
+    'dsh.openChat',
     'dsh.openSettings',
     'dsh.openTaskBoard',
     'dsh.pruneWorkspaces',
@@ -409,6 +459,7 @@ test('активация: все команды каркаса зарегист�
     'dsh.sessions.resume',
     'dsh.sessions.select',
     'dsh.sessions.stop',
+    'dsh.showBoard',
     'dsh.showContextInspector',
     'dsh.stopAgent',
     'dsh.switchWorkspace'
@@ -909,5 +960,238 @@ test('Kanban: watcher с debounce обновляет колонки после �
     'после watcher-события колонки обновились'
   );
   await extension.deactivate();
+  await rm(workspace, { recursive: true, force: true });
+});
+
+test('чат-панель: команда открывает одну WebviewPanel и не плодит вкладки', async () => {
+  const { fake, state } = createFakeVscode();
+  const extension = loadExtensionWithFakeVscode(fake);
+  extension.activate({
+    subscriptions: [],
+    extensionUri: { path: '/ext', fsPath: '/ext', toString: () => 'file:///ext' },
+    globalState: { get: () => undefined, update: async () => undefined }
+  });
+  await tick();
+  await state.commands.get('dsh.openChat')();
+  await tick();
+  assert.equal(state.webviewPanels.length, 1);
+  assert.equal(state.webviewPanels[0].viewType, 'dsh.chatEditor');
+  assert.equal(state.webviewPanels[0].column, -2, 'чат открывается Beside (сплит)');
+  await state.commands.get('dsh.openChat')();
+  await tick();
+  assert.equal(state.webviewPanels.length, 1, 'панель переиспользуется');
+  assert.deepEqual(state.webviewPanels[0].revealArgs, [-2, false], 'reveal Beside, фокус чату');
+  assert.ok(state.panelSerializers.has('dsh.chatEditor'), 'сериализатор зарегистрирован');
+});
+
+test('Kanban board: команда отдаёт колонки/статус плагина, install даёт команду', async () => {
+  const { mkdtemp, mkdir, rm } = await import('node:fs/promises');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const workspace = await mkdtemp(path.join(os.tmpdir(), 'dsh-board-activation-'));
+  await mkdir(path.join(workspace, '.kanban', 'tasks'), { recursive: true });
+  const { fake, state } = createFakeVscode({
+    settings: { 'dsh.kanban.enabled': true }
+  });
+  state.workspaceFolders = [{ name: 'board', index: 0, uri: { fsPath: workspace } }];
+  const extension = loadExtensionWithFakeVscode(fake);
+  extension.activate({
+    subscriptions: [],
+    extensionUri: { path: '/ext', fsPath: '/ext', toString: () => 'file:///ext' }
+  });
+  resolveChatView(state);
+
+  await state.commands.get('dsh.kanban.openBoard')();
+  await tick();
+  const open = state.webviewMessages.find((message) => message.type === 'boardOpen');
+  assert.ok(open, 'boardOpen отправлен');
+  assert.equal(open.data.columns.length, 8);
+  assert.equal(typeof open.data.plugin.installed, 'boolean');
+  assert.match(open.data.plugin.installCommand, /dsh plugin --profile .+ add/);
+
+  await state.webviewListeners.at(-1)({ type: 'boardInstall' });
+  for (let i = 0; i < 20 && !state.messages.some((m) => /Установите плагин/.test(m)); i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.ok(
+    state.messages.some((message) => /Установите плагин: dsh plugin/.test(message)),
+    `кнопка Установить показывает точную команду: ${JSON.stringify(state.messages)}`
+  );
+  await rm(workspace, { recursive: true, force: true });
+});
+
+test('Kanban board скрыта без .kanban/tasks или при выключенной настройке', async () => {
+  const { mkdtemp, rm } = await import('node:fs/promises');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const workspace = await mkdtemp(path.join(os.tmpdir(), 'dsh-board-empty-'));
+  const { fake, state } = createFakeVscode({ settings: { 'dsh.kanban.enabled': true } });
+  state.workspaceFolders = [{ name: 'empty', index: 0, uri: { fsPath: workspace } }];
+  const extension = loadExtensionWithFakeVscode(fake);
+  extension.activate({
+    subscriptions: [],
+    extensionUri: { path: '/ext', fsPath: '/ext', toString: () => 'file:///ext' }
+  });
+  resolveChatView(state);
+  await state.commands.get('dsh.kanban.openBoard')();
+  await tick();
+  assert.equal(
+    state.webviewMessages.some((message) => message.type === 'boardOpen'),
+    false,
+    'без .kanban/tasks boardOpen не отправляется'
+  );
+  assert.ok(
+    state.messages.some((message) => /нет \.kanban\/tasks или доска выключена/.test(message)),
+    'понятное сообщение'
+  );
+  await rm(workspace, { recursive: true, force: true });
+});
+
+test('чат-панель: serializer восстанавливает сохранённую сессию', async () => {
+  const { fake, state } = createFakeVscode();
+  const extension = loadExtensionWithFakeVscode(fake);
+  extension.activate({
+    subscriptions: [],
+    extensionUri: { path: '/ext', fsPath: '/ext', toString: () => 'file:///ext' }
+  });
+  const resumed = [];
+  extension.setSessionManager({
+    state: { workspaceId: 'ws', sessionId: null, title: null, status: 'active', turnId: null, updatedAt: '' },
+    async resume(sessionId) {
+      resumed.push(sessionId);
+      return { sessionId };
+    },
+    async list() {
+      return [];
+    },
+    async create() {
+      return { sessionId: 'sess-1' };
+    },
+    async pause() {
+      return { sessionId: 'sess-1' };
+    },
+    on() {
+      return { dispose() {} };
+    }
+  });
+  await state.commands.get('dsh.openChat')();
+  const serializer = state.panelSerializers.get('dsh.chatEditor');
+  const panel = {
+    viewType: 'dsh.chatEditor',
+    title: '',
+    webview: {
+      options: {},
+      html: '',
+      cspSource: 'vscode-resource:',
+      asWebviewUri: (uri) => uri,
+      postMessage: async () => true,
+      onDidReceiveMessage: () => ({ dispose() {} })
+    },
+    onDidDispose: () => ({ dispose() {} }),
+    dispose() {},
+    reveal() {}
+  };
+  await serializer.deserializeWebviewPanel(panel, { sessionId: 'sess-restored' });
+  await tick();
+  assert.deepEqual(resumed, ['sess-restored'], 'resume сохранённой сессии');
+});
+
+test('чат-панель: serializer до появления SessionManager откладывает resume', async () => {
+  const { fake, state } = createFakeVscode();
+  const extension = loadExtensionWithFakeVscode(fake);
+  extension.activate({
+    subscriptions: [],
+    extensionUri: { path: '/ext', fsPath: '/ext', toString: () => 'file:///ext' }
+  });
+  await state.commands.get('dsh.openChat')();
+  const serializer = state.panelSerializers.get('dsh.chatEditor');
+  const panel = {
+    viewType: 'dsh.chatEditor',
+    title: '',
+    webview: {
+      options: {},
+      html: '',
+      cspSource: 'vscode-resource:',
+      asWebviewUri: (uri) => uri,
+      postMessage: async () => true,
+      onDidReceiveMessage: () => ({ dispose() {} })
+    },
+    onDidDispose: () => ({ dispose() {} }),
+    dispose() {},
+    reveal() {}
+  };
+  await serializer.deserializeWebviewPanel(panel, { sessionId: 'sess-late' });
+  await tick();
+
+  const resumed = [];
+  extension.setSessionManager({
+    state: { workspaceId: 'ws', sessionId: null, title: null, status: 'active', turnId: null, updatedAt: '' },
+    async resume(sessionId) {
+      resumed.push(sessionId);
+      return { sessionId };
+    },
+    async list() {
+      return [];
+    },
+    async create() {
+      return { sessionId: 'sess-late' };
+    },
+    async pause() {
+      return { sessionId: 'sess-late' };
+    },
+    on() {
+      return { dispose() {} };
+    }
+  });
+  for (let i = 0; i < 20 && resumed.length === 0; i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.deepEqual(resumed, ['sess-late'], 'resume после появления manager');
+});
+
+test('большая панель получает boardOpen при showBoard', async () => {
+  const { mkdtemp, mkdir, rm } = await import('node:fs/promises');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const workspace = await mkdtemp(path.join(os.tmpdir(), 'dsh-board-panel-'));
+  await mkdir(path.join(workspace, '.kanban', 'tasks'), { recursive: true });
+  const globalState = new Map();
+  const { fake, state } = createFakeVscode({
+    settings: { 'dsh.kanban.enabled': true }
+  });
+  state.workspaceFolders = [{ name: 'panel', index: 0, uri: { fsPath: workspace } }];
+  const extension = loadExtensionWithFakeVscode(fake);
+  extension.activate({
+    subscriptions: [],
+    extensionUri: { path: '/ext', fsPath: '/ext', toString: () => 'file:///ext' },
+    globalState: {
+      get(key, fallback) {
+        return globalState.has(key) ? globalState.get(key) : fallback;
+      },
+      async update(key, value) {
+        globalState.set(key, value);
+      }
+    }
+  });
+  await state.commands.get('dsh.openChat')();
+  const panel = state.webviewPanels.at(-1);
+  assert.ok(panel, 'панель открыта');
+  const listener = panel.webview.listener;
+  if (typeof listener === 'function') {
+    await listener({ type: 'ready' });
+  }
+  await state.commands.get('dsh.showBoard')();
+  for (let i = 0; i < 20 && !(state.panelMessages ?? []).some((m) => m.type === 'boardOpen'); i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.ok(
+    (state.panelMessages ?? []).some((message) => message.type === 'boardOpen'),
+    'boardOpen доставлен в большую панель'
+  );
+  assert.equal(
+    globalState.get(`dsh.chat.panelTab:${workspace}`),
+    'board',
+    'activeTab=board сохранён'
+  );
   await rm(workspace, { recursive: true, force: true });
 });
