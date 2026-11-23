@@ -129,6 +129,9 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
     view.webview.onDidReceiveMessage((raw: unknown) => {
       void this.#handleMessage(raw);
     });
+    // Pawel: событие sessionChanged могло прийти до resolve — подтягиваем
+    // текущий снимок сразу после создания view (#027).
+    this.#chat?.syncNow();
   }
 
   /** Отправка произвольного сообщения в панель (используется #008 и др.). */
@@ -164,6 +167,8 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
   /** Подключить потоковый чат (#011): после старта рантайма. */
   setChat(chat: ChatController | undefined): void {
     this.#chat = chat;
+    // Контроллер могли подключить после view — привязка к активной сессии.
+    chat?.syncNow();
   }
 
   /** Подключить брокер подтверждений (#011). */
