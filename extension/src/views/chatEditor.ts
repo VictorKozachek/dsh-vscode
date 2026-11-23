@@ -146,6 +146,7 @@ export class ChatEditorController implements vscode.Disposable {
     if (message.type === 'boardOpen') {
       this.#boardAvailable = true;
       this.#activeTab = 'board';
+      this.#options.setActiveTab?.('board');
     }
     if (message.type === 'chatSession') {
       const title = message.session.title;

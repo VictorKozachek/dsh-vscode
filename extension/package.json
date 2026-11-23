@@ -60,7 +60,11 @@
       {
         "command": "dsh.openChat",
         "title": "Open Chat",
-        "category": "DSH"
+        "category": "DSH",
+        "icon": {
+          "light": "media/dsh.svg",
+          "dark": "media/dsh.svg"
+        }
       },
       {
         "command": "dsh.newSession",

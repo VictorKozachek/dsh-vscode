@@ -788,7 +788,10 @@ async function buildKanbanBoardData(): Promise<BoardDataDto> {
 
 async function postKanbanBoard(): Promise<void> {
   lastBoardData = await buildKanbanBoardData();
-  await chatViewProvider?.postMessage({ type: 'boardOpen', data: lastBoardData });
+  const message = { type: 'boardOpen', data: lastBoardData } as const;
+  await chatViewProvider?.postMessage(message);
+  // Большая панель не получает lifecycle-broadcast для boardOpen — шлём явно.
+  await chatEditor?.post(message);
 }
 
 async function hasKanbanBoard(): Promise<boolean> {

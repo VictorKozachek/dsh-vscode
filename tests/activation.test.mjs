@@ -1148,3 +1148,50 @@ test('чат-панель: serializer до появления SessionManager о�
   }
   assert.deepEqual(resumed, ['sess-late'], 'resume после появления manager');
 });
+
+test('большая панель получает boardOpen при showBoard', async () => {
+  const { mkdtemp, mkdir, rm } = await import('node:fs/promises');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const workspace = await mkdtemp(path.join(os.tmpdir(), 'dsh-board-panel-'));
+  await mkdir(path.join(workspace, '.kanban', 'tasks'), { recursive: true });
+  const globalState = new Map();
+  const { fake, state } = createFakeVscode({
+    settings: { 'dsh.kanban.enabled': true }
+  });
+  state.workspaceFolders = [{ name: 'panel', index: 0, uri: { fsPath: workspace } }];
+  const extension = loadExtensionWithFakeVscode(fake);
+  extension.activate({
+    subscriptions: [],
+    extensionUri: { path: '/ext', fsPath: '/ext', toString: () => 'file:///ext' },
+    globalState: {
+      get(key, fallback) {
+        return globalState.has(key) ? globalState.get(key) : fallback;
+      },
+      async update(key, value) {
+        globalState.set(key, value);
+      }
+    }
+  });
+  await state.commands.get('dsh.openChat')();
+  const panel = state.webviewPanels.at(-1);
+  assert.ok(panel, 'панель открыта');
+  const listener = panel.webview.listener;
+  if (typeof listener === 'function') {
+    await listener({ type: 'ready' });
+  }
+  await state.commands.get('dsh.showBoard')();
+  for (let i = 0; i < 20 && !(state.panelMessages ?? []).some((m) => m.type === 'boardOpen'); i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.ok(
+    (state.panelMessages ?? []).some((message) => message.type === 'boardOpen'),
+    'boardOpen доставлен в большую панель'
+  );
+  assert.equal(
+    globalState.get(`dsh.chat.panelTab:${workspace}`),
+    'board',
+    'activeTab=board сохранён'
+  );
+  await rm(workspace, { recursive: true, force: true });
+});
