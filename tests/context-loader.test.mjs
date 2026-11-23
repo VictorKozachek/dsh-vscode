@@ -314,7 +314,7 @@ test('maxBytes ограничивает индекс и помечает truncat
   loader.dispose();
 });
 
-test('производительность: контекст-пак на 1000 файлов быстрее 1500 мс', async () => {
+test('производительность: контекст-пак на 1000 файлов быстрее 300 мс', async () => {
   const { root, home } = await makeCase({
     '.dsh/workspace.json': JSON.stringify({ context: { maxBytes: 10_000_000 } }),
     'AGENTS.md': '# Правила\n'
@@ -344,7 +344,7 @@ test('производительность: контекст-пак на 1000 ф
   assert.equal(files, 1000);
   const best = Math.min(...durations);
   assert.ok(
-    best < 1500,
+    best < 300,
     `сборка 1000 файлов заняла ${String(best)} мс (замеры: ${durations.map((value) => String(value)).join(', ')})`
   );
   loader.dispose();
