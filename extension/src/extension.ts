@@ -39,6 +39,7 @@ import { detectKanbanPlugin } from './views/kanbanPlugin';
 import { runCardAction } from './kanban/actions';
 import { selectCardFile } from './kanban/lookup';
 import { dispatchNotices } from './kanban/dispatcher';
+import { createDispatcherLoop } from './kanban/dispatcherLoop';
 import type { KanbanCard } from './views/kanban';
 import { isKanbanBoardAvailable } from './views/kanbanAvailability';
 import type { BoardDataDto } from './views/chatHtml';
@@ -447,7 +448,7 @@ export function activate(context: vscode.ExtensionContext): void {
       if (boardVisible && lastBoardData !== undefined) {
         void postKanbanBoard();
       }
-      void runFallbackDispatcher();
+      void requestKanbanDispatch.request();
     }
   });
 
@@ -508,6 +509,11 @@ export function activate(context: vscode.ExtensionContext): void {
     setDiffController(runtime.diff ?? null);
     lastContextPack = runtime.contextPack;
     log.appendLine(`воркспейс ${runtime.workspaceId}: рантайм подключён (${runtime.state})`);
+    // Карточки могли ждать роль до появления ACP-рантайма — объявляем их сейчас.
+    void kanbanProvider
+      ?.refresh()
+      .then(() => requestKanbanDispatch.request())
+      .catch(() => undefined);
     const openMode = vscode.workspace
       .getConfiguration('dsh')
       .get<ChatEditorOpenMode>('chat.editorOpen', 'onSessionSelect');
@@ -893,25 +899,7 @@ async function runKanbanAction(
 }
 let boardVisible = false;
 let lastKanbanSnapshot: Map<string, KanbanCard> | undefined;
-let dispatcherRunning = false;
-let dispatcherPending = false;
-
-function finishDispatcher(): void {
-  dispatcherRunning = false;
-  if (dispatcherPending) {
-    dispatcherPending = false;
-    void runFallbackDispatcher();
-  }
-}
-
 async function runFallbackDispatcher(): Promise<void> {
-  if (dispatcherRunning) {
-    // Событие пришло во время медленной доставки — не теряем его, а повторяем
-    // проход после завершения текущего.
-    dispatcherPending = true;
-    return;
-  }
-  dispatcherRunning = true;
   const repoRoot = await kanbanRepoRoot();
   const profile = vscode.workspace.getConfiguration('dsh').get<string>('profile') ?? 'acp';
   const plugin = await detectKanbanPlugin({
@@ -921,11 +909,9 @@ async function runFallbackDispatcher(): Promise<void> {
   if (plugin.installed) {
     // Плагин активен — его сторож рассылает наряды, дублей не делаем.
     lastKanbanSnapshot = undefined;
-    finishDispatcher();
     return;
   }
   if (dshRuntime === undefined) {
-    finishDispatcher();
     return;
   }
   const rolesPath = path.join(repoRoot, '.kanban', '.watcher-roles.json');
@@ -938,7 +924,6 @@ async function runFallbackDispatcher(): Promise<void> {
       ...(typeof parsed['dispatcher'] === 'string' ? { dispatcher: parsed['dispatcher'] } : {})
     };
   } catch {
-    finishDispatcher();
     return;
   }
   const columns = kanbanProvider?.columns ?? [];
@@ -1006,7 +991,6 @@ async function runFallbackDispatcher(): Promise<void> {
     if (result.failed.length > 0) {
       // Оставляем предыдущий снимок: следующий refresh повторит недоставленные
       // наряды, а доставленные погасит state.
-      finishDispatcher();
       return;
     }
   } catch (error) {
@@ -1015,8 +999,9 @@ async function runFallbackDispatcher(): Promise<void> {
     );
   }
   lastKanbanSnapshot = next;
-  finishDispatcher();
 }
+
+const requestKanbanDispatch = createDispatcherLoop(runFallbackDispatcher);
 
 async function buildKanbanBoardData(): Promise<BoardDataDto> {
   const loaded = kanbanProvider?.columns ?? [];

@@ -1195,3 +1195,61 @@ test('большая панель получает boardOpen при showBoard', 
   );
   await rm(workspace, { recursive: true, force: true });
 });
+
+test('ожидающая роль карточка получает наряд после подключения рантайма', async () => {
+  const { mkdtemp, mkdir, writeFile, readFile } = await import('node:fs/promises');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const workspace = await mkdtemp(path.join(os.tmpdir(), 'dsh-kanban-startup-'));
+  await mkdir(path.join(workspace, '.kanban', 'tasks'), { recursive: true });
+  await writeFile(
+    path.join(workspace, '.kanban', 'tasks', '007.md'),
+    '---\nid: "007"\ntitle: "Waiting"\nstatus: "testing"\nowner: "worker"\nupdated: 2026-11-23T10:00:00Z\n---\n'
+  );
+  await writeFile(
+    path.join(workspace, '.kanban', '.watcher-roles.json'),
+    JSON.stringify({ verifier: 'session-verifier', reviewer: 'session-reviewer' })
+  );
+  const { fake, state } = createFakeVscode({
+    settings: {
+      'dsh.executablePath': path.resolve('tests/fixtures/fake-acp-runtime.mjs'),
+      'dsh.profile': 'acp',
+      'dsh.workspace.graceMinutes': 0
+    }
+  });
+  state.workspaceFolders = [{ name: 'startup', index: 0, uri: { fsPath: workspace } }];
+  // Fake vscode findFiles должен видеть карточку.
+  fake.workspace.findFiles = async () => [
+    { fsPath: path.join(workspace, '.kanban', 'tasks', '007.md') }
+  ];
+  const extension = loadExtensionWithFakeVscode(fake);
+  extension.activate({
+    subscriptions: [],
+    extensionUri: { path: '/ext', fsPath: '/ext', toString: () => 'file:///ext' },
+    globalState: { get: () => undefined, update: async () => undefined }
+  });
+
+  const deadline = Date.now() + 8000;
+  let saved = null;
+  while (Date.now() < deadline) {
+    try {
+      saved = JSON.parse(
+        await readFile(path.join(workspace, '.kanban', '.watcher-state.json'), 'utf8')
+      );
+      if (Object.keys(saved).some((key) => key.startsWith('007:testing:'))) break;
+    } catch {
+      saved = null;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  assert.ok(saved, 'состояние диспетчера записано');
+  assert.ok(
+    Object.keys(saved).some((key) => key.startsWith('007:testing:')),
+    `ключ наряда testing: ${JSON.stringify(saved)}`
+  );
+  assert.ok(
+    state.output.some((line) => /dispatcher: нарядов 1/.test(line)),
+    'диспетчер сработал после подключения рантайма'
+  );
+  await extension.deactivate();
+});
