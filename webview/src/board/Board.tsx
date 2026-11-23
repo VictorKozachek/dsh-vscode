@@ -12,6 +12,10 @@ export function Board({
   onInstall,
   onOpenCard,
   onCreateBoard,
+  onAction,
+  onNewTask,
+  onOpenBranch,
+  onOpenDiff,
   pluginBannerHidden = false,
   onHidePlugin
 }: {
@@ -20,6 +24,10 @@ export function Board({
   readonly onInstall: () => void;
   readonly onOpenCard: (card: BoardCardDto) => void;
   readonly onCreateBoard: () => void;
+  readonly onAction?: ((card: BoardCardDto, action: 'promote' | 'backlog' | 'merge') => void) | undefined;
+  readonly onNewTask?: (() => void) | undefined;
+  readonly onOpenBranch?: ((card: BoardCardDto) => void) | undefined;
+  readonly onOpenDiff?: ((card: BoardCardDto) => void) | undefined;
   readonly pluginBannerHidden?: boolean | undefined;
   readonly onHidePlugin?: (() => void) | undefined;
 }): ReactElement {
@@ -33,6 +41,9 @@ export function Board({
         </span>
         <button type="button" className="dsh-button" onClick={onRefresh} aria-label="Обновить доску">
           ⟳
+        </button>
+        <button type="button" className="dsh-button" onClick={onNewTask}>
+          Новая задача
         </button>
       </header>
       {!pluginBannerHidden ? (
@@ -71,11 +82,21 @@ export function Board({
                 {column.label} <span>{column.cards.length}</span>
               </h3>
               {column.cards.map((card) => (
-                <button
-                  type="button"
+                <div
                   key={card.path}
                   className="dsh-board__card"
+                  role="button"
+                  tabIndex={0}
                   onClick={() => onOpenCard(card)}
+                  onKeyDown={(event) => {
+                    if (event.target !== event.currentTarget) {
+                      return;
+                    }
+                    if (event.key === 'Enter' || event.key === ' ') {
+                      event.preventDefault();
+                      onOpenCard(card);
+                    }
+                  }}
                   title={card.path}
                 >
                   <span className="dsh-board__card-id">{card.id}</span>
@@ -88,7 +109,65 @@ export function Board({
                     ))}
                   </span>
                   <span className="dsh-board__updated">{card.updated}</span>
-                </button>
+                  <span className="dsh-board__actions">
+                    {card.status === 'backlog' || card.status === 'todo' ? (
+                      <button
+                        type="button"
+                        className="dsh-button"
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          onAction?.(card, 'promote');
+                        }}
+                      >
+                        В работу
+                      </button>
+                    ) : null}
+                    {card.status === 'todo' ? (
+                      <button
+                        type="button"
+                        className="dsh-button"
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          onAction?.(card, 'backlog');
+                        }}
+                      >
+                        В backlog
+                      </button>
+                    ) : null}
+                    {card.status === 'ready' ? (
+                      <button
+                        type="button"
+                        className="dsh-button"
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          onAction?.(card, 'merge');
+                        }}
+                      >
+                        Влить
+                      </button>
+                    ) : null}
+                    <button
+                      type="button"
+                      className="dsh-button"
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        onOpenBranch?.(card);
+                      }}
+                    >
+                      Инфо о ветке
+                    </button>
+                    <button
+                      type="button"
+                      className="dsh-button"
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        onOpenDiff?.(card);
+                      }}
+                    >
+                      Диф
+                    </button>
+                  </span>
+                </div>
               ))}
             </div>
           ))}
