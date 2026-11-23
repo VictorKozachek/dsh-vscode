@@ -220,3 +220,39 @@ test('isLockLive: stale только при lsof code=1, timeout/permission — 
   // Инжектированный порт, бросающий ошибку, не должен считаться stale.
   await assert.rejects(store.list(workspace), /timeout/);
 });
+
+test('старый lock не вызывает lsof (быстрый list)', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'dsh-store-stale-fast-'));
+  const workspace = '/repo/FirstOne';
+  const dir = path.join(root, encodeWorkspacePath(workspace), 'session-old');
+  await mkdir(dir, { recursive: true });
+  await writeFile(path.join(dir, 'session.v4.jsonl.zstd'), zstdFrames(SESSION_LINES));
+  const lock = path.join(dir, 'session.lock');
+  await writeFile(lock, '');
+  const old = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000);
+  await import('node:fs/promises').then((fs) => fs.utimes(lock, old, old));
+  let calls = 0;
+  const store = new SessionStore({
+    root,
+    isLockLive: () => {
+      calls += 1;
+      return true;
+    }
+  });
+  const result = await store.list(workspace);
+  assert.equal(result.sessions[0].locked, false);
+  assert.equal(calls, 0, 'lsof не вызывается для старого lock');
+});
+
+test('watch с workspacePath ограничен каталогом воркспейса', async () => {
+  let watched = null;
+  const store = new SessionStore({
+    root: '/sessions',
+    watch: (directory, listener) => {
+      watched = directory;
+      return () => listener();
+    }
+  });
+  store.watch(() => undefined, 10, '/repo/FirstOne');
+  assert.equal(watched, path.join('/sessions', encodeWorkspacePath('/repo/FirstOne')));
+});

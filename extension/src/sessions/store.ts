@@ -177,6 +177,7 @@ export class SessionStore {
   readonly #root: string;
   readonly #cacheRoot: string;
   readonly #isLockLive: (lockPath: string, mtimeMs: number) => Promise<boolean> | boolean;
+  readonly #staleLockMs: number;
   readonly #readFile: (filePath: string) => Promise<Buffer>;
   readonly #readdir: (directory: string) => Promise<readonly string[]>;
   readonly #stat: (filePath: string) => Promise<{ mtimeMs: number; size: number }>;
@@ -188,6 +189,7 @@ export class SessionStore {
     this.#cacheRoot =
       options.cacheRoot ??
       path.join(os.homedir(), '.dsh', 'storages', 'session_projcache', 'sessions');
+    this.#staleLockMs = options.staleLockMs ?? 24 * 60 * 60 * 1000;
     this.#isLockLive =
       options.isLockLive ??
       (async (lockPath, mtimeMs) => {
@@ -222,13 +224,17 @@ export class SessionStore {
   }
 
   /** Наблюдение за каталогом сессий с debounce; возвращает отписку. */
-  watch(listener: () => void, debounceMs = 300): () => void {
+  watch(listener: () => void, debounceMs = 300, workspacePath?: string): () => void {
+    const directory =
+      workspacePath === undefined
+        ? this.#root
+        : path.join(this.#root, encodeWorkspacePath(workspacePath));
     const start = (): (() => void) => {
       if (this.#watch !== undefined) {
-        return this.#watch(this.#root, listener);
+        return this.#watch(directory, listener);
       }
       try {
-        const watcher = fsWatch(this.#root, { recursive: true }, () => listener());
+        const watcher = fsWatch(directory, { recursive: true }, () => listener());
         watcher.unref?.();
         return () => watcher.close();
       } catch {
@@ -251,10 +257,10 @@ export class SessionStore {
     stop();
     const stopReal =
       this.#watch !== undefined
-        ? this.#watch(this.#root, debounced)
+        ? this.#watch(directory, debounced)
         : (() => {
             try {
-              const watcher = fsWatch(this.#root, { recursive: true }, debounced);
+              const watcher = fsWatch(directory, { recursive: true }, debounced);
               watcher.unref?.();
               return () => watcher.close();
             } catch {
@@ -286,8 +292,15 @@ export class SessionStore {
       const filePath = path.join(sessionPath, 'session.v4.jsonl.zstd');
       const lockPath = path.join(sessionPath, 'session.lock');
       const lockStats = await this.#stat(lockPath).catch(() => null);
+      const staleLockMs = this.#staleLockMs;
+      // Старые lock проверяем по возрасту без lsof: иначе list делает дорогой
+      // системный вызов на каждую сессию.
       const locked =
-        lockStats !== null ? await this.#isLockLive(lockPath, lockStats.mtimeMs) : false;
+        lockStats === null
+          ? false
+          : Date.now() - lockStats.mtimeMs >= staleLockMs
+            ? false
+            : await this.#isLockLive(lockPath, lockStats.mtimeMs);
       let stats;
       try {
         stats = await this.#stat(filePath);

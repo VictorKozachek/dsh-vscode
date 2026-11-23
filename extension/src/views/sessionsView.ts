@@ -191,7 +191,7 @@ export function registerSessionsView(
     source.refreshManager();
   };
   notifyStoredChanged = () => {
-    void controller.refresh();
+    void controller.refreshIfVisible();
   };
   const controller = new SessionsController({
     source,

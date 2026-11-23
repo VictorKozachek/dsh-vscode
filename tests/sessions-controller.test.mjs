@@ -280,3 +280,20 @@ test('занятая сессия: resume не вызывается, откры�
   assert.equal(calls.filter(([name]) => name === 'resume').length, 0);
   controller.dispose();
 });
+
+test('скрытая панель: refreshIfVisible не читает список', async () => {
+  const { source, calls } = createSource({ sessions: [] });
+  const controller = new SessionsController({
+    source,
+    view: { render: () => undefined },
+    schedule: () => ({}),
+    cancel: () => undefined
+  });
+  controller.setVisible(false);
+  await controller.refreshIfVisible();
+  assert.equal(calls.filter(([name]) => name === 'list').length, 0);
+  controller.setVisible(true);
+  await controller.refreshIfVisible();
+  assert.ok(calls.filter(([name]) => name === 'list').length >= 1);
+  controller.dispose();
+});

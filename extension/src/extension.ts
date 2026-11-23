@@ -553,9 +553,13 @@ export function activate(context: vscode.ExtensionContext): void {
   );
 
   void refreshWorkspaceIdentity();
-  const stopSessionStoreWatch = sessionStore.watch(() => {
-    notifyStoredSessionsChanged();
-  });
+  const stopSessionStoreWatch = sessionStore.watch(
+    () => {
+      notifyStoredSessionsChanged();
+    },
+    300,
+    vscode.workspace.workspaceFolders?.[0]?.uri?.fsPath
+  );
   context.subscriptions.push({ dispose: stopSessionStoreWatch });
 
   context.subscriptions.push(

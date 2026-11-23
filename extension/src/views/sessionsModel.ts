@@ -53,6 +53,8 @@ export type SessionsViewState =
       readonly kind: 'ready';
       readonly groups: readonly SessionGroup[];
       readonly activeSessionId: string | null;
+      /** ACP офлайн, показаны сохранённые сессии хранилища. */
+      readonly offline?: boolean | undefined;
     };
 
 /** Подпись пустого состояния. */
@@ -119,7 +121,8 @@ export function sessionLabel(session: DshSessionSummary): string {
 /** Строит состояние панели. */
 export function buildSessionsView(input: BuildSessionsInput): SessionsViewState {
   const offline = input.snapshot.status === 'offline';
-  const error = input.error ?? (offline ? 'рантайм DSH недоступен' : null);
+  const storedFallback = offline && input.sessions.length > 0;
+  const error = input.error ?? (offline && !storedFallback ? 'рантайм DSH недоступен' : null);
   if (error !== null && error !== undefined) {
     return {
       kind: 'error',
@@ -188,7 +191,7 @@ export function buildSessionsView(input: BuildSessionsInput): SessionsViewState 
     }
   }
 
-  return { kind: 'ready', groups, activeSessionId };
+  return { kind: 'ready', groups, activeSessionId, ...(offline ? { offline: true } : {}) };
 }
 
 function toItem(session: DshSessionSummary, activeSessionId: string | null): SessionViewItem {

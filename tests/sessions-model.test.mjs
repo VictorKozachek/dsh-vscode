@@ -107,7 +107,8 @@ test('состояния: загрузка, пусто, ошибка', () => {
     snapshot: snapshot({ status: 'offline' }),
     sessions: [session('s', '2026-11-13T10:00:00.000Z')]
   });
-  assert.equal(offline.kind, 'error', 'остановленный рантайм не роняет панель');
+  assert.equal(offline.kind, 'ready', 'сохранённые сессии видны при offline');
+  assert.equal(offline.offline, true);
 });
 
 test('SessionRefreshLoop: опрос только пока видимо, reset переставляет таймер', () => {
@@ -253,4 +254,15 @@ test('sessionLabel: id с префиксом session- не попадает в �
     sessionLabel({ id: 'session-6b8d', workspaceId: 'ws', title: 'Оркестратор', updatedAt: '' }),
     'Оркестратор'
   );
+});
+
+test('offline: сохранённые сессии показываются с offline-флагом', () => {
+  const view = buildSessionsView({
+    now: NOW,
+    snapshot: { ...snapshot(), status: 'offline' },
+    sessions: [session('s', '2026-11-13T10:00:00.000Z', { title: 'Store' })]
+  });
+  assert.equal(view.kind, 'ready');
+  assert.equal(view.offline, true);
+  assert.equal(view.groups[0].items[0].label, 'Store');
 });

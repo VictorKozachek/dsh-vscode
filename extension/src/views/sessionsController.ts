@@ -62,6 +62,7 @@ export class SessionsController {
   #loading = true;
   #error: string | null = null;
   #chain: Promise<void> = Promise.resolve();
+  #visible = true;
   #started = false;
   #disposed = false;
 
@@ -120,12 +121,18 @@ export class SessionsController {
 
   /** Видимость панели: опрос только пока видно. */
   setVisible(visible: boolean): void {
+    this.#visible = visible;
     if (visible) {
       this.#loop.start();
       void this.refresh();
       return;
     }
     this.#loop.stop();
+  }
+
+  /** Refresh, если панель видима (watcher не грузит скрытую панель). */
+  refreshIfVisible(): Promise<void> {
+    return this.#visible ? this.refresh() : Promise.resolve();
   }
 
   /** Ручной refresh (`⟳`). */
