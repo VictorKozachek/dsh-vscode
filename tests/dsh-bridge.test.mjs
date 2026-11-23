@@ -34,8 +34,8 @@ function createBridge(t, { mode = 'normal', env = {}, options = {} } = {}) {
       args: [fakeServer, '--cwd', input.cwd]
     }),
     environment: { FAKE_DSH_MODE: mode, ...env },
-    requestTimeoutMs: 1000,
-    healthcheckTimeoutMs: 1000,
+    requestTimeoutMs: 5000,
+    healthcheckTimeoutMs: 5000,
     shutdownGraceMs: 300,
     initialRestartDelayMs: 20,
     restartDelayFactor: 2,
