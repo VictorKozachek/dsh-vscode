@@ -106,6 +106,8 @@ export interface DshSessionSummary {
   readonly workspaceId: string;
   readonly title?: string;
   readonly status?: 'active' | 'paused' | 'error';
+  /** Сессия занята приложением DSH (`session.lock`). */
+  readonly locked?: boolean;
   readonly model?: string;
   readonly preset?: string;
   readonly updatedAt: string;
@@ -144,10 +146,12 @@ export interface SessionResumeResult {
 /** `session.list`. */
 export interface SessionListParams {
   readonly workspaceId?: string;
+  readonly cursor?: string;
 }
 
 export interface SessionListResult {
   readonly sessions: readonly DshSessionSummary[];
+  readonly nextCursor?: string;
 }
 
 /** `turn.start`. */
