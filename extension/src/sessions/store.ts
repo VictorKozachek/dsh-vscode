@@ -62,6 +62,8 @@ export interface SessionStoreOptions {
   readonly isLockLive?:
     | ((lockPath: string, mtimeMs: number) => Promise<boolean> | boolean)
     | undefined;
+  /** Порог stale для fallback без lsof (по умолчанию сутки). */
+  readonly staleLockMs?: number | undefined;
 }
 
 interface CacheEntry {
@@ -157,6 +159,19 @@ function meaningfulUserText(text: string): string {
   return text.trim();
 }
 
+/**
+ * Fallback без lsof (Windows/нет утилиты): lock считается живым, пока файл
+ * моложе `staleLockMs`. DSH не обновляет mtime при активной сессии, поэтому
+ * порог консервативный (сутки): старый 0-байтный lock без держателя — stale.
+ */
+export function lockLiveByAge(
+  mtimeMs: number,
+  nowMs: number = Date.now(),
+  staleLockMs = 24 * 60 * 60 * 1000
+): boolean {
+  return nowMs - mtimeMs < staleLockMs;
+}
+
 /** Read-only хранилище сессий с кэшем по mtime/size. */
 export class SessionStore {
   readonly #root: string;
@@ -175,16 +190,24 @@ export class SessionStore {
       path.join(os.homedir(), '.dsh', 'storages', 'session_projcache', 'sessions');
     this.#isLockLive =
       options.isLockLive ??
-      (async (lockPath) => {
+      (async (lockPath, mtimeMs) => {
         try {
           const { stdout } = await promisify(execFile)('lsof', ['-t', lockPath], {
             timeout: 1000
           });
           return stdout.trim() !== '';
         } catch (error) {
-          // lsof нет (Windows/не установлен) — консервативно считаем занятой;
-          // lsof ответил «нет процесса» (код 1) — лок устарел.
-          return (error as NodeJS.ErrnoException).code === 'ENOENT';
+          const code = (error as { code?: unknown }).code;
+          if (code === 1 || code === '1') {
+            // lsof ответил «нет процесса» — лок устарел.
+            return false;
+          }
+          if (code === 'ENOENT') {
+            // Windows/нет lsof: эвристика по возрасту lock (см. lockLiveByAge).
+            return lockLiveByAge(mtimeMs, Date.now(), options.staleLockMs);
+          }
+          // timeout/permission — не знаем; консервативно считаем занятой.
+          return true;
         }
       });
     this.#readFile = options.readFile ?? ((filePath) => readFile(filePath));

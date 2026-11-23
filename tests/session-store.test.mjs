@@ -195,3 +195,28 @@ test('transcript находит каталог без префикса session-'
   const transcript = await store.transcript(workspace, '588f82f1-b727-47ff-86fc-9a8ba67ad67b');
   assert.equal(transcript?.messages[0].text, 'привет');
 });
+
+test('lockLiveByAge: Windows/без lsof — старый lock stale, свежий живой', async () => {
+  const { lockLiveByAge } = await import('../extension/src/sessions/store.ts');
+  const now = 1_800_000_000_000;
+  assert.equal(lockLiveByAge(now - 1000, now), true);
+  assert.equal(lockLiveByAge(now - 25 * 60 * 60 * 1000, now), false);
+  assert.equal(lockLiveByAge(now - 2 * 24 * 60 * 60 * 1000, now, 3 * 24 * 60 * 60 * 1000), true);
+});
+
+test('isLockLive: stale только при lsof code=1, timeout/permission — live', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'dsh-store-lock-errors-'));
+  const workspace = '/repo/FirstOne';
+  const dir = path.join(root, encodeWorkspacePath(workspace), 'session-err');
+  await mkdir(dir, { recursive: true });
+  await writeFile(path.join(dir, 'session.v4.jsonl.zstd'), zstdFrames(SESSION_LINES));
+  await writeFile(path.join(dir, 'session.lock'), '');
+  const store = new SessionStore({
+    root,
+    isLockLive: () => {
+      throw Object.assign(new Error('timeout'), { code: 'ETIMEDOUT' });
+    }
+  });
+  // Инжектированный порт, бросающий ошибку, не должен считаться stale.
+  await assert.rejects(store.list(workspace), /timeout/);
+});
