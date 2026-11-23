@@ -1,4 +1,4 @@
-import { readdir } from 'node:fs/promises';
+import { readdir, stat } from 'node:fs/promises';
 import path from 'node:path';
 
 import * as vscode from 'vscode';
@@ -6,6 +6,12 @@ import { PROTOCOL_VERSION } from '@dsh-vscode/protocol';
 import { ChatViewProvider } from './views/chatViewProvider';
 import { notifySessionsManagerChanged, registerSessionsView } from './views/sessionsView';
 import type { ChatPanelStateDto } from './views/chatHtml';
+import {
+  ChatEditorController,
+  CHAT_EDITOR_VIEW_TYPE,
+  shouldOpenEditorPanel,
+  type ChatEditorOpenMode
+} from './views/chatEditor';
 import { createSessionCommands, type SessionManager } from './sessions/sessionManager';
 import { NewSessionController } from './views/newSessionController';
 import {
@@ -30,6 +36,7 @@ import { buildContextInspector } from './views/contextInspector';
 import { registerKanban, type KanbanProvider, KANBAN_OPEN_COMMAND } from './views/kanbanView';
 import { groupKanbanCards, KANBAN_COLUMNS } from './views/kanban';
 import { detectKanbanPlugin } from './views/kanbanPlugin';
+import { isKanbanBoardAvailable } from './views/kanbanAvailability';
 import type { BoardDataDto } from './views/chatHtml';
 import { createVscodeTerminalSession } from './terminal/vscodeTerminal';
 import { collectWorkspaceDiagnostics } from './diagnostics/vscodeDiagnostics';
@@ -60,7 +67,9 @@ export const COMMAND_IDS = {
   resumeLastSession: 'dsh.resumeLastSession',
   openSettings: 'dsh.openSettings',
   choosePrimaryWorkspace: 'dsh.choosePrimaryWorkspace',
-  openBoard: 'dsh.kanban.openBoard'
+  openChat: 'dsh.openChat',
+  openBoard: 'dsh.kanban.openBoard',
+  showBoard: 'dsh.showBoard'
 } as const;
 
 export type CommandId = (typeof COMMAND_IDS)[keyof typeof COMMAND_IDS];
@@ -76,7 +85,9 @@ const COMMAND_TITLES: Readonly<Record<CommandId, string>> = {
   [COMMAND_IDS.resumeLastSession]: 'DSH: Resume Last Session',
   [COMMAND_IDS.openSettings]: 'DSH: Open Settings',
   [COMMAND_IDS.choosePrimaryWorkspace]: 'DSH: Choose Primary Workspace',
-  [COMMAND_IDS.openBoard]: 'DSH: Открыть Kanban-доску'
+  [COMMAND_IDS.openChat]: 'DSH: Open Chat',
+  [COMMAND_IDS.openBoard]: 'DSH: Открыть Kanban-доску',
+  [COMMAND_IDS.showBoard]: 'DSH: Показать доску'
 };
 
 let statusBarItem: vscode.StatusBarItem | undefined;
@@ -87,6 +98,7 @@ let activeWorkspace: ResolvedWorkspace | null = null;
 let activeRuntime: DshWorkspaceRuntime | undefined;
 let contextInspector: ContextInspectorProvider | undefined;
 let chatViewProvider: ChatViewProvider | undefined;
+let chatEditor: ChatEditorController | undefined;
 let kanbanProvider: KanbanProvider | undefined;
 
 /**
@@ -111,6 +123,8 @@ export function setSessionManager(manager: SessionManager | null): void {
   sessionManager = manager;
   // Панель Sessions подписывается на события только что появившегося менеджера.
   notifySessionsManagerChanged();
+  // Панель чата могла восстановиться до менеджера — повторяем resume.
+  void chatEditor?.retryRestore();
 }
 
 /** Контроллер формы New Session (#023); создаётся вместе с панелью. */
@@ -286,6 +300,8 @@ export function activate(context: vscode.ExtensionContext): void {
     },
     notifyCreated: (sessionId) => {
       void vscode.window.showInformationMessage(`DSH: сессия ${sessionId} создана.`);
+      // Новая сессия сразу открывается в большом чате (#032).
+      void chatEditor?.open(vscode.ViewColumn.Beside);
     }
   });
 
@@ -305,6 +321,11 @@ export function activate(context: vscode.ExtensionContext): void {
     },
     onViewDisposed: () => {
       boardVisible = false;
+    },
+    onShowBoard: () => runCommand(COMMAND_IDS.showBoard),
+    onPanelTab: (tab) => {
+      void context.globalState?.update(chatTabKey(), tab);
+      chatEditor?.setActiveTab(tab);
     },
     board: {
       refresh: async () => {
@@ -341,6 +362,42 @@ export function activate(context: vscode.ExtensionContext): void {
     }
   });
   chatViewProvider = chatView;
+  chatEditor = new ChatEditorController({
+    extensionUri: context.extensionUri,
+    state: () => currentPanelState(),
+    getActiveTab: () => (context.globalState?.get<string>(chatTabKey()) === 'board' ? 'board' : 'chat'),
+    setActiveTab: (tab) => {
+      void context.globalState?.update(chatTabKey(), tab);
+    },
+    restoreSession: async (sessionId) => {
+      if (sessionManager === null) {
+        throw new Error('менеджер сессий ещё не подключён');
+      }
+      await sessionManager.resume(sessionId);
+    },
+    onBoardRequested: async () => {
+      if (!(await hasKanbanBoard())) {
+        return;
+      }
+      boardVisible = true;
+      await kanbanProvider?.refresh();
+      await postKanbanBoard();
+    },
+    isBoardAvailable: () => hasKanbanBoard(),
+    log: (line) => log.appendLine(line),
+    echo: (text, locale) =>
+      locale === 'ru' ? `Эхо: ${text}` : `Echo: ${text}`
+  });
+  context.subscriptions.push(chatEditor);
+  if (typeof vscode.window.registerWebviewPanelSerializer === 'function') {
+    context.subscriptions.push(
+      vscode.window.registerWebviewPanelSerializer(CHAT_EDITOR_VIEW_TYPE, {
+        deserializeWebviewPanel: async (panel: vscode.WebviewPanel, state: unknown) => {
+          await chatEditor?.restore(panel, state);
+        }
+      })
+    );
+  }
   context.subscriptions.push(
     vscode.window.registerWebviewViewProvider(ChatViewProvider.viewType, chatView, {
       webviewOptions: { retainContextWhenHidden: true }
@@ -370,6 +427,7 @@ export function activate(context: vscode.ExtensionContext): void {
       chatView.setChat(undefined);
       chatView.setApprovals(undefined);
       chatView.setChatSession(undefined);
+      chatEditor?.setPorts({});
       setSessionManager(null);
       setDiffController(null);
       lastContextPack = undefined;
@@ -389,6 +447,19 @@ export function activate(context: vscode.ExtensionContext): void {
     updateStatusBarRuntime(runtime.acpRuntime.state);
     maybeWarnRemoteRuntime();
     chatView.setChat(runtime.chat);
+    setSessionManager(runtime.sessions);
+    chatEditor?.setPorts({
+      chat: runtime.chat,
+      approvals: {
+        resolve: (id, decision) => runtime.approvals.resolve(id, decision),
+        showDiff: (id) => runtime.approvals.showDiff(id)
+      },
+      chatSession: {
+        draftChanged: (text) => runtime.chat.setDraft(text),
+        openNewSession: () => runtime.chat.requestNewSession(),
+        retryChat: () => runtime.chat.retry()
+      }
+    });
     chatView.setApprovals({
       resolve: (id, decision) => runtime.approvals.resolve(id, decision),
       showDiff: (id) => runtime.approvals.showDiff(id)
@@ -398,10 +469,15 @@ export function activate(context: vscode.ExtensionContext): void {
       openNewSession: () => runtime.chat.requestNewSession(),
       retryChat: () => runtime.chat.retry()
     });
-    setSessionManager(runtime.sessions);
     setDiffController(runtime.diff ?? null);
     lastContextPack = runtime.contextPack;
     log.appendLine(`воркспейс ${runtime.workspaceId}: рантайм подключён (${runtime.state})`);
+    const openMode = vscode.workspace
+      .getConfiguration('dsh')
+      .get<ChatEditorOpenMode>('chat.editorOpen', 'onSessionSelect');
+    if (shouldOpenEditorPanel(openMode, 'activate')) {
+      void chatEditor?.open(vscode.ViewColumn.Beside, { preserveFocus: true });
+    }
   };
 
   workspaceLifecycle = registerWorkspaceLifecycle({
@@ -416,7 +492,11 @@ export function activate(context: vscode.ExtensionContext): void {
       updateStatusBarRuntime(state);
       maybeWarnRemoteRuntime();
     },
-    postMessage: (message) => chatView.postMessage(message as ExtensionMessage),
+    postMessage: async (message) => {
+      const outgoing = message as ExtensionMessage;
+      await chatView.postMessage(outgoing);
+      await chatEditor?.post(outgoing);
+    },
     createDiffEditor: () => new VscodeDiffEditor(context),
     onRuntimeChange: (handle) => applyRuntimeHandle(handle)
   });
@@ -428,6 +508,14 @@ export function activate(context: vscode.ExtensionContext): void {
       getManager: () => sessionManager,
       log: (line) => {
         log.appendLine(line);
+      },
+      onSessionSelected: async () => {
+        const mode = vscode.workspace
+          .getConfiguration('dsh')
+          .get<ChatEditorOpenMode>('chat.editorOpen', 'onSessionSelect');
+        if (shouldOpenEditorPanel(mode, 'sessionSelect')) {
+          await chatEditor?.open(vscode.ViewColumn.Beside);
+        }
       }
     })
   );
@@ -454,6 +542,10 @@ export async function deactivate(): Promise<void> {
 }
 
 /** Состояние панели чата для только что открытого WebView. */
+function chatTabKey(): string {
+  return `dsh.chat.panelTab:${vscode.workspace.workspaceFolders?.[0]?.uri?.fsPath ?? 'global'}`;
+}
+
 function currentPanelState(): Omit<ChatPanelStateDto, 'status'> {
   const configuration = vscode.workspace.getConfiguration('dsh');
   return {
@@ -696,11 +788,53 @@ async function buildKanbanBoardData(): Promise<BoardDataDto> {
 
 async function postKanbanBoard(): Promise<void> {
   lastBoardData = await buildKanbanBoardData();
-  await chatViewProvider?.postMessage({ type: 'boardOpen', data: lastBoardData });
+  const message = { type: 'boardOpen', data: lastBoardData } as const;
+  await chatViewProvider?.postMessage(message);
+  // Большая панель не получает lifecycle-broadcast для boardOpen — шлём явно.
+  await chatEditor?.post(message);
+}
+
+async function hasKanbanBoard(): Promise<boolean> {
+  const repoRoot = vscode.workspace.workspaceFolders?.[0]?.uri?.fsPath ?? process.cwd();
+  return isKanbanBoardAvailable({
+    enabled: vscode.workspace.getConfiguration('dsh').get<boolean>('kanban.enabled', true),
+    tasksDirectoryExists: async () => {
+      try {
+        const stats = await stat(path.join(repoRoot, '.kanban', 'tasks'));
+        return stats.isDirectory();
+      } catch {
+        return false;
+      }
+    }
+  });
 }
 
 async function runCommand(command: CommandId): Promise<void> {
+  if (command === COMMAND_IDS.openChat) {
+    await chatEditor?.open(vscode.ViewColumn.Beside);
+    return;
+  }
+  if (command === COMMAND_IDS.showBoard) {
+    if (!(await hasKanbanBoard())) {
+      await vscode.window.showInformationMessage(
+        'Kanban: в проекте нет .kanban/tasks или доска выключена настройкой dsh.kanban.enabled.'
+      );
+      return;
+    }
+    boardVisible = true;
+    chatEditor?.setActiveTab('board');
+    await chatEditor?.open(vscode.ViewColumn.Beside);
+    await kanbanProvider?.refresh();
+    await postKanbanBoard();
+    return;
+  }
   if (command === COMMAND_IDS.openBoard) {
+    if (!(await hasKanbanBoard())) {
+      await vscode.window.showInformationMessage(
+        'Kanban: в проекте нет .kanban/tasks или доска выключена настройкой dsh.kanban.enabled.'
+      );
+      return;
+    }
     boardVisible = true;
     // Сначала фокус/resolve webview, затем boardOpen (provider ставит в очередь
     // сообщения, пришедшие до resolve).
