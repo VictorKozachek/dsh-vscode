@@ -270,10 +270,24 @@ export class SessionManager {
   async list(): Promise<readonly DshSessionSummary[]> {
     return this.#run(async () => {
       await this.#ensureBridge();
-      const result = await this.#bridge.request('session.list', {
-        workspaceId: this.#workspaceId
-      });
-      return result.sessions;
+      const sessions: DshSessionSummary[] = [];
+      let cursor: string | undefined;
+      for (let page = 0; page < 100; page += 1) {
+        const result = await this.#bridge.request('session.list', {
+          workspaceId: this.#workspaceId,
+          ...(cursor === undefined ? {} : { cursor })
+        });
+        sessions.push(...result.sessions);
+        cursor = result.nextCursor;
+        if (cursor === undefined || cursor === '') {
+          break;
+        }
+      }
+      const byId = new Map<string, DshSessionSummary>();
+      for (const session of sessions) {
+        byId.set(session.id.replace(/^session-/, ''), session);
+      }
+      return [...byId.values()];
     });
   }
 
