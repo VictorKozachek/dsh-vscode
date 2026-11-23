@@ -106,11 +106,14 @@ export function sessionLabel(session: DshSessionSummary): string {
   if (title !== undefined && title !== '') {
     return title;
   }
+  // Без title показываем дату/время обновления (без session-<id>): старые
+  // ACP-сессии читаемы, пока #025 не подтянул реальные имена из хранилища.
   const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(session.updatedAt ?? '');
   if (match !== null) {
     return `Сессия ${match[3]}.${match[2]} ${match[4]}:${match[5]}`;
   }
-  return `Сессия ${session.id.replace(/^session-/, '').slice(0, 8)}`;
+  const id = session.id.replace(/^session-/, '');
+  return `Сессия ${id.slice(0, 8)}`;
 }
 
 /** Строит состояние панели. */

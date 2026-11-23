@@ -227,7 +227,6 @@ test('bucketOf: «вчера» — календарный вчерашний д�
   assert.equal(bucketOf(new Date(2026, 10, 11, 23, 59, 0).toISOString(), now), 'earlier');
 });
 
-
 test('locked-сессия: бейдж и подсказка «занята приложением»', () => {
   const view = buildSessionsView({
     now: NOW,
@@ -239,4 +238,19 @@ test('locked-сессия: бейдж и подсказка «занята пр�
   assert.equal(item.badge, 'locked');
   assert.match(item.description, /занята приложением/);
   assert.match(item.tooltip, /read-only/);
+});
+
+test('sessionLabel: id с префиксом session- не попадает в имя', () => {
+  assert.equal(
+    sessionLabel({ id: 'session-6b8d090d-8852-4f60', workspaceId: 'ws', updatedAt: '' }),
+    'Сессия 6b8d090d'
+  );
+  assert.equal(
+    sessionLabel({ id: 'session-6b8d', workspaceId: 'ws', title: '  ', updatedAt: '' }),
+    'Сессия 6b8d'
+  );
+  assert.equal(
+    sessionLabel({ id: 'session-6b8d', workspaceId: 'ws', title: 'Оркестратор', updatedAt: '' }),
+    'Оркестратор'
+  );
 });

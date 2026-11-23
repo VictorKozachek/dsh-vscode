@@ -490,6 +490,9 @@ export class ChatController {
     if (sessionId === null || this.#sessions === undefined) {
       return;
     }
+    if (sanitizeDraft(text, sessionId) === '' && text !== '') {
+      return;
+    }
     void this.#sessions.setDraft(sessionId, text);
   }
 
@@ -587,10 +590,10 @@ export class ChatController {
     this.#post({ type: 'chatSession', session: this.#sessionDto(snapshot) });
     this.#post({
       type: 'composerDraft',
-      text:
-        snapshot.sessionId === null
-          ? ''
-          : (this.#sessions?.getDraft(snapshot.sessionId) ?? '')
+      text: sanitizeDraft(
+        snapshot.sessionId === null ? '' : (this.#sessions?.getDraft(snapshot.sessionId) ?? ''),
+        snapshot.sessionId
+      )
     });
     this.#post({ type: 'chatStatus', status: 'idle' });
   }
@@ -604,9 +607,13 @@ export class ChatController {
         : hasHistory
           ? 'replayed'
           : 'empty';
+    const fallbackTitle =
+      snapshot.sessionId === null
+        ? null
+        : `Сессия ${snapshot.sessionId.replace(/^session-/, '').slice(0, 8)}`;
     return {
       sessionId: snapshot.sessionId,
-      title: snapshot.title,
+      title: snapshot.title !== null && snapshot.title.trim() !== '' ? snapshot.title : fallbackTitle,
       model: snapshot.model ?? '',
       preset: snapshot.preset ?? 'standard',
       status: snapshot.status,
@@ -641,4 +648,16 @@ export class ChatController {
     this.#cancelRequested = false;
     this.#batcher.dispose();
   }
+}
+
+/** Черновик не должен содержать id сессии (баг #027). */
+export function sanitizeDraft(text: string, sessionId: string | null): string {
+  const trimmed = text.trim();
+  if (trimmed === '') {
+    return '';
+  }
+  if (sessionId !== null && (trimmed === sessionId || trimmed === sessionId.replace(/^session-/, ''))) {
+    return '';
+  }
+  return /^session-[0-9a-f-]{8,}$/i.test(trimmed) ? '' : text;
 }
