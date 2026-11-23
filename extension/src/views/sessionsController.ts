@@ -62,6 +62,7 @@ export class SessionsController {
   #loading = true;
   #error: string | null = null;
   #chain: Promise<void> = Promise.resolve();
+  #visible = true;
   #started = false;
   #disposed = false;
 
@@ -120,12 +121,18 @@ export class SessionsController {
 
   /** Видимость панели: опрос только пока видно. */
   setVisible(visible: boolean): void {
+    this.#visible = visible;
     if (visible) {
       this.#loop.start();
       void this.refresh();
       return;
     }
     this.#loop.stop();
+  }
+
+  /** Refresh, если панель видима (watcher не грузит скрытую панель). */
+  refreshIfVisible(): Promise<void> {
+    return this.#visible ? this.refresh() : Promise.resolve();
   }
 
   /** Ручной refresh (`⟳`). */
@@ -156,10 +163,40 @@ export class SessionsController {
     if (sessionId === this.#source.state.sessionId) {
       return;
     }
+    const summary = this.#sessions.find(
+      (session) => session.id.replace(/^session-/, '') === sessionId.replace(/^session-/, '')
+    );
+    // Сессия занята приложением DSH: не пишем/resume, только read-only история.
+    if (summary?.locked === true && this.#source.openTranscript !== undefined) {
+      try {
+        await this.#source.openTranscript(sessionId);
+      } catch {
+        this.#fail(
+          'Сессия занята приложением DSH — закройте её в DSH, чтобы продолжить здесь (доступна только read-only история).'
+        );
+      }
+      return;
+    }
     try {
       await this.#source.resume(sessionId);
+      // session/resume не проигрывает историю (ADR 0002): показываем read-only.
+      if (this.#source.openTranscript !== undefined) {
+        try {
+          await this.#source.openTranscript(sessionId);
+        } catch {
+          // истории может не быть — переключение уже состоялось
+        }
+      }
       await this.refresh();
     } catch (error) {
+      if (this.#source.openTranscript !== undefined) {
+        try {
+          await this.#source.openTranscript(sessionId);
+          return;
+        } catch {
+          // падаем в обычную ошибку ниже
+        }
+      }
       this.#fail(`не удалось переключить сессию: ${describeError(error)}`);
     }
   }

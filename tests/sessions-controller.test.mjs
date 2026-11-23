@@ -250,3 +250,50 @@ test('видимость панели включает/выключает fallba
   assert.equal(scheduler.pending().length, 1);
   controller.dispose();
 });
+
+test('занятая сессия: resume не вызывается, открывается read-only история', async () => {
+  const opened = [];
+  const { source, calls } = createSource({
+    sessions: [
+      {
+        id: 'locked',
+        workspaceId: 'ws-1',
+        title: 'Locked',
+        updatedAt: '2026-11-13T10:00:00.000Z',
+        locked: true
+      }
+    ]
+  });
+  source.openTranscript = async (id) => {
+    opened.push(id);
+  };
+  const states = [];
+  const controller = new SessionsController({
+    source,
+    view: { render: (state) => states.push(state) },
+    schedule: () => ({}),
+    cancel: () => undefined
+  });
+  await controller.refresh();
+  await controller.select('locked');
+  assert.deepEqual(opened, ['locked']);
+  assert.equal(calls.filter(([name]) => name === 'resume').length, 0);
+  controller.dispose();
+});
+
+test('скрытая панель: refreshIfVisible не читает список', async () => {
+  const { source, calls } = createSource({ sessions: [] });
+  const controller = new SessionsController({
+    source,
+    view: { render: () => undefined },
+    schedule: () => ({}),
+    cancel: () => undefined
+  });
+  controller.setVisible(false);
+  await controller.refreshIfVisible();
+  assert.equal(calls.filter(([name]) => name === 'list').length, 0);
+  controller.setVisible(true);
+  await controller.refreshIfVisible();
+  assert.ok(calls.filter(([name]) => name === 'list').length >= 1);
+  controller.dispose();
+});
