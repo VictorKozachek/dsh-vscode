@@ -82,11 +82,18 @@ export function Board({
                 {column.label} <span>{column.cards.length}</span>
               </h3>
               {column.cards.map((card) => (
-                <button
-                  type="button"
+                <div
                   key={card.path}
                   className="dsh-board__card"
+                  role="button"
+                  tabIndex={0}
                   onClick={() => onOpenCard(card)}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter' || event.key === ' ') {
+                      event.preventDefault();
+                      onOpenCard(card);
+                    }
+                  }}
                   title={card.path}
                 >
                   <span className="dsh-board__card-id">{card.id}</span>
@@ -157,7 +164,7 @@ export function Board({
                       Диф
                     </button>
                   </span>
-                </button>
+                </div>
               ))}
             </div>
           ))}

@@ -347,6 +347,14 @@ export function activate(context: vscode.ExtensionContext): void {
         }
       },
       openBranch: async (id, branch) => {
+        if (branch !== '') {
+          try {
+            await vscode.commands.executeCommand('git.openBranch', branch);
+            return;
+          } catch {
+            // Git-расширение может не поддерживать команду — показываем имя.
+          }
+        }
         await vscode.window.showInformationMessage(
           `#${id}: ветка ${branch === '' ? 'не создана' : branch}`
         );
@@ -695,16 +703,40 @@ async function kanbanRepoRoot(): Promise<string> {
   return vscode.workspace.workspaceFolders?.[0]?.uri?.fsPath ?? process.cwd();
 }
 
-async function kanbanOwner(cardId: string): Promise<string | undefined> {
-  const card = kanbanProvider?.columns
+function cardRepoRoot(cardPath: string): string | null {
+  const marker = `${path.sep}.kanban${path.sep}`;
+  const index = cardPath.indexOf(marker);
+  return index === -1 ? null : cardPath.slice(0, index);
+}
+
+async function kanbanCard(cardId: string): Promise<{ card: KanbanCard; root: string } | null> {
+  const matches = (kanbanProvider?.columns ?? [])
     .flatMap((column) => column.cards)
-    .find((item) => item.id === cardId);
-  if (card !== undefined && card.owner !== '') {
+    .filter((item) => item.id === cardId);
+  if (matches.length === 0) {
+    return null;
+  }
+  const roots = new Set(
+    matches.map((card) => cardRepoRoot(card.path)).filter((root): root is string => root !== null)
+  );
+  if (roots.size > 1) {
+    // Одинаковый id в разных корнях — не угадываем, какую карточку двигать.
+    return null;
+  }
+  const [card] = matches;
+  const root = [...roots][0];
+  if (card === undefined || root === undefined) {
+    return null;
+  }
+  return { card, root };
+}
+
+async function kanbanOwner(_cardId: string, card: KanbanCard, repoRoot: string): Promise<string | undefined> {
+  if (card.owner !== '') {
     return card.owner;
   }
-  const home = process.env['HOME'] ?? process.env['USERPROFILE'] ?? '';
   try {
-    const raw = await readFile(path.join(home, '.dsh', 'watcher-roles.json'), 'utf8').catch(() => '{}');
+    const raw = await readFile(path.join(repoRoot, '.kanban', '.watcher-roles.json'), 'utf8');
     const parsed = JSON.parse(raw) as Record<string, unknown>;
     if (typeof parsed['worker'] === 'string') {
       return parsed['worker'];
@@ -713,8 +745,7 @@ async function kanbanOwner(cardId: string): Promise<string | undefined> {
     // нет карты ролей
   }
   try {
-    const repo = await kanbanRepoRoot();
-    const raw = await readFile(path.join(repo, '.kanban', '.workers.json'), 'utf8').catch(() => '[]');
+    const raw = await readFile(path.join(repoRoot, '.kanban', '.workers.json'), 'utf8');
     const workers = JSON.parse(raw) as unknown;
     if (Array.isArray(workers) && typeof workers[0] === 'string') {
       return workers[0];
@@ -730,8 +761,18 @@ async function runKanbanAction(
   action: 'promote' | 'backlog' | 'merge' | 'newTask',
   title?: string
 ): Promise<void> {
-  const repoRoot = await kanbanRepoRoot();
-  const owner = action === 'promote' && id !== undefined ? await kanbanOwner(id) : undefined;
+  const located = id === undefined ? null : await kanbanCard(id);
+  const repoRoot = located?.root ?? (await kanbanRepoRoot());
+  if (id !== undefined && located === null) {
+    await vscode.window.showErrorMessage(
+      `Kanban: карточка #${id} не найдена однозначно (нет карточки или одинаковый id в нескольких корнях).`
+    );
+    return;
+  }
+  const owner =
+    action === 'promote' && id !== undefined && located !== null
+      ? await kanbanOwner(id, located.card, repoRoot)
+      : undefined;
   const result = await runCardAction(
     {
       repoRoot,
@@ -852,13 +893,17 @@ async function runFallbackDispatcher(): Promise<void> {
     if (result.delivered.length > 0) {
       outputChannel?.appendLine(`dispatcher: доставлено ${String(result.delivered.length)} наряда(ов)`);
     }
+    if (result.failed.length > 0) {
+      // Оставляем предыдущий снимок: следующий refresh повторит недоставленные
+      // наряды, а доставленные погасит state.
+      return;
+    }
   } catch (error) {
     outputChannel?.appendLine(
       `dispatcher: ошибка — ${error instanceof Error ? error.message : String(error)}`
     );
-  } finally {
-    lastKanbanSnapshot = next;
   }
+  lastKanbanSnapshot = next;
 }
 
 async function buildKanbanBoardData(): Promise<BoardDataDto> {
