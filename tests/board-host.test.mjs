@@ -48,6 +48,28 @@ test('баннер плагина живёт в App (до перезагрузк
   assert.ok(focusAt !== -1 && postAt !== -1 && focusAt < postAt, 'фокус до boardOpen');
 });
 
+test('Board: действия задач и новая задача отправляются в host', async () => {
+  const board = await readFile(new URL('../webview/src/board/Board.tsx', import.meta.url), 'utf8');
+  for (const label of ['В работу', 'В backlog', 'Влить', 'Новая задача', 'Инфо о ветке', 'Диф']) {
+    assert.match(board, new RegExp(label), `кнопка ${label}`);
+  }
+  assert.match(board, /onAction\?\.\(card, 'promote'\)/);
+  assert.match(board, /onNewTask/);
+
+  const app = await readFile(new URL('../webview/src/App.tsx', import.meta.url), 'utf8');
+  assert.match(app, /type: 'boardAction'/);
+  assert.match(app, /type: 'boardNewTask'/);
+  assert.match(app, /type: 'boardOpenBranch'/);
+  assert.match(app, /type: 'boardOpenDiff'/);
+
+  const extension = await readFile(new URL('../extension/src/extension.ts', import.meta.url), 'utf8');
+  assert.match(extension, /runCardAction/, 'скрипты набора');
+  assert.match(extension, /runFallbackDispatcher/);
+  assert.match(extension, /promptSession/, 'наряды через ACP');
+  assert.match(extension, /\.watcher-state\.json/, 'совместимое состояние');
+  assert.match(extension, /if \(plugin\.installed\)/, 'при плагине дублей нет');
+});
+
 test('большая панель: постоянный tab-bar Chat/Board и кнопка в шапке', async () => {
   const app = await readFile(new URL('../webview/src/App.tsx', import.meta.url), 'utf8');
   assert.match(app, /editorMode/);
