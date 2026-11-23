@@ -28,7 +28,7 @@ import {
 } from './views/contextInspectorView';
 import { buildContextInspector } from './views/contextInspector';
 import { registerKanban, type KanbanProvider, KANBAN_OPEN_COMMAND } from './views/kanbanView';
-import { groupKanbanCards, KANBAN_COLUMNS } from './views/kanban';
+import { groupKanbanCards, parseKanbanCard, KANBAN_COLUMNS } from './views/kanban';
 import { detectKanbanPlugin } from './views/kanbanPlugin';
 import { runCardAction } from './kanban/actions';
 import { dispatchNotices } from './kanban/dispatcher';
@@ -347,14 +347,7 @@ export function activate(context: vscode.ExtensionContext): void {
         }
       },
       openBranch: async (id, branch) => {
-        if (branch !== '') {
-          try {
-            await vscode.commands.executeCommand('git.openBranch', branch);
-            return;
-          } catch {
-            // Git-расширение может не поддерживать команду — показываем имя.
-          }
-        }
+        // git.openBranch в VS Code 1.147 нет — честно показываем имя ветки.
         await vscode.window.showInformationMessage(
           `#${id}: ветка ${branch === '' ? 'не создана' : branch}`
         );
@@ -710,24 +703,27 @@ function cardRepoRoot(cardPath: string): string | null {
 }
 
 async function kanbanCard(cardId: string): Promise<{ card: KanbanCard; root: string } | null> {
-  const matches = (kanbanProvider?.columns ?? [])
-    .flatMap((column) => column.cards)
-    .filter((item) => item.id === cardId);
-  if (matches.length === 0) {
+  // Сырые файлы, а не слитая модель: mergeKanbanCards уже потерял бы дубли id.
+  const findFiles = (vscode.workspace as { findFiles?: unknown }).findFiles;
+  if (typeof findFiles !== 'function') {
     return null;
   }
+  const files = await vscode.workspace.findFiles('**/.kanban/tasks/*.md');
+  const matches = files.filter((uri) => path.basename(uri.fsPath, '.md') === cardId);
   const roots = new Set(
-    matches.map((card) => cardRepoRoot(card.path)).filter((root): root is string => root !== null)
+    matches.map((uri) => cardRepoRoot(uri.fsPath)).filter((root): root is string => root !== null)
   );
-  if (roots.size > 1) {
-    // Одинаковый id в разных корнях — не угадываем, какую карточку двигать.
+  if (roots.size !== 1) {
+    // Нет карточки или одинаковый id в разных корнях — не угадываем.
     return null;
   }
-  const [card] = matches;
+  const [uri] = matches;
   const root = [...roots][0];
-  if (card === undefined || root === undefined) {
+  if (uri === undefined || root === undefined) {
     return null;
   }
+  const raw = await readFile(uri.fsPath, 'utf8');
+  const card = parseKanbanCard(raw, uri.fsPath);
   return { card, root };
 }
 
@@ -761,8 +757,12 @@ async function runKanbanAction(
   action: 'promote' | 'backlog' | 'merge' | 'newTask',
   title?: string
 ): Promise<void> {
+  const boardRoot = vscode.workspace.workspaceFolders?.[0]?.uri?.fsPath ?? (await kanbanRepoRoot());
   const located = id === undefined ? null : await kanbanCard(id);
   const repoRoot = located?.root ?? (await kanbanRepoRoot());
+  // task-commit.sh запускается только из основного чекаута, а карточка ready
+  // живёт в worktrees/<id> — для merge берём корень доски.
+  const commandRoot = action === 'merge' ? boardRoot : repoRoot;
   if (id !== undefined && located === null) {
     await vscode.window.showErrorMessage(
       `Kanban: карточка #${id} не найдена однозначно (нет карточки или одинаковый id в нескольких корнях).`
@@ -771,16 +771,16 @@ async function runKanbanAction(
   }
   const owner =
     action === 'promote' && id !== undefined && located !== null
-      ? await kanbanOwner(id, located.card, repoRoot)
+      ? await kanbanOwner(id, located.card, boardRoot)
       : undefined;
   const result = await runCardAction(
     {
-      repoRoot,
+      repoRoot: commandRoot,
       execScript: async (script, args) => {
         const { stdout, stderr } = await promisify(execFile)(
-          path.join(repoRoot, script),
+          path.join(commandRoot, script),
           [...args],
-          { cwd: repoRoot, timeout: 120_000 }
+          { cwd: commandRoot, timeout: 120_000 }
         );
         return { code: 0, stdout, stderr };
       },
@@ -803,8 +803,13 @@ async function runKanbanAction(
 }
 let boardVisible = false;
 let lastKanbanSnapshot: Map<string, KanbanCard> | undefined;
+let dispatcherRunning = false;
 
 async function runFallbackDispatcher(): Promise<void> {
+  if (dispatcherRunning) {
+    return;
+  }
+  dispatcherRunning = true;
   const repoRoot = await kanbanRepoRoot();
   const profile = vscode.workspace.getConfiguration('dsh').get<string>('profile') ?? 'acp';
   const plugin = await detectKanbanPlugin({
@@ -814,9 +819,11 @@ async function runFallbackDispatcher(): Promise<void> {
   if (plugin.installed) {
     // Плагин активен — его сторож рассылает наряды, дублей не делаем.
     lastKanbanSnapshot = undefined;
+    dispatcherRunning = false;
     return;
   }
   if (dshRuntime === undefined) {
+    dispatcherRunning = false;
     return;
   }
   const rolesPath = path.join(repoRoot, '.kanban', '.watcher-roles.json');
@@ -829,6 +836,7 @@ async function runFallbackDispatcher(): Promise<void> {
       ...(typeof parsed['dispatcher'] === 'string' ? { dispatcher: parsed['dispatcher'] } : {})
     };
   } catch {
+    dispatcherRunning = false;
     return;
   }
   const columns = kanbanProvider?.columns ?? [];
@@ -896,6 +904,7 @@ async function runFallbackDispatcher(): Promise<void> {
     if (result.failed.length > 0) {
       // Оставляем предыдущий снимок: следующий refresh повторит недоставленные
       // наряды, а доставленные погасит state.
+      dispatcherRunning = false;
       return;
     }
   } catch (error) {
@@ -904,6 +913,7 @@ async function runFallbackDispatcher(): Promise<void> {
     );
   }
   lastKanbanSnapshot = next;
+  dispatcherRunning = false;
 }
 
 async function buildKanbanBoardData(): Promise<BoardDataDto> {

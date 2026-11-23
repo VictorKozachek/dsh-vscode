@@ -50,7 +50,7 @@ test('баннер плагина живёт в App (до перезагрузк
 
 test('Board: действия задач и новая задача отправляются в host', async () => {
   const board = await readFile(new URL('../webview/src/board/Board.tsx', import.meta.url), 'utf8');
-  for (const label of ['В работу', 'В backlog', 'Влить', 'Новая задача', 'Ветка', 'Диф']) {
+  for (const label of ['В работу', 'В backlog', 'Влить', 'Новая задача', 'Инфо о ветке', 'Диф']) {
     assert.match(board, new RegExp(label), `кнопка ${label}`);
   }
   assert.match(board, /onAction\?\.\(card, 'promote'\)/);

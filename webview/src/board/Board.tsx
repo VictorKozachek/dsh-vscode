@@ -89,6 +89,9 @@ export function Board({
                   tabIndex={0}
                   onClick={() => onOpenCard(card)}
                   onKeyDown={(event) => {
+                    if (event.target !== event.currentTarget) {
+                      return;
+                    }
                     if (event.key === 'Enter' || event.key === ' ') {
                       event.preventDefault();
                       onOpenCard(card);
@@ -151,7 +154,7 @@ export function Board({
                         onOpenBranch?.(card);
                       }}
                     >
-                      Ветка
+                      Инфо о ветке
                     </button>
                     <button
                       type="button"
