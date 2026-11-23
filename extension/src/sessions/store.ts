@@ -8,6 +8,7 @@
  */
 
 import { createHash } from 'node:crypto';
+import { watch as fsWatch } from 'node:fs';
 import { readFile, readdir, stat } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -22,6 +23,7 @@ export function encodeWorkspacePath(workspacePath: string): string {
 
 export interface StoredSession {
   readonly summary: DshSessionSummary;
+  readonly locked: boolean;
   readonly createdAt: string;
   readonly path: string;
   readonly messageCount: number;
@@ -50,6 +52,10 @@ export interface SessionStoreOptions {
   readonly stat?:
     | ((filePath: string) => Promise<{ readonly mtimeMs: number; readonly size: number }>)
     | undefined;
+  /** Подмена fs.watch для тестов. */
+  readonly watch?: ((root: string, listener: () => void) => () => void) | undefined;
+  /** Кэш заголовков приложения DSH (session_projcache). */
+  readonly cacheRoot?: string | undefined;
 }
 
 interface CacheEntry {
@@ -148,21 +154,76 @@ function meaningfulUserText(text: string): string {
 /** Read-only хранилище сессий с кэшем по mtime/size. */
 export class SessionStore {
   readonly #root: string;
+  readonly #cacheRoot: string;
   readonly #readFile: (filePath: string) => Promise<Buffer>;
   readonly #readdir: (directory: string) => Promise<readonly string[]>;
   readonly #stat: (filePath: string) => Promise<{ mtimeMs: number; size: number }>;
+  readonly #watch: ((root: string, listener: () => void) => () => void) | undefined;
   readonly #cache = new Map<string, CacheEntry>();
 
   constructor(options: SessionStoreOptions = {}) {
     this.#root = options.root ?? path.join(os.homedir(), '.dsh', 'sessions');
+    this.#cacheRoot =
+      options.cacheRoot ??
+      path.join(os.homedir(), '.dsh', 'storages', 'session_projcache', 'sessions');
     this.#readFile = options.readFile ?? ((filePath) => readFile(filePath));
     this.#readdir = options.readdir ?? ((directory) => readdir(directory));
     this.#stat =
       options.stat ?? ((filePath) => stat(filePath).then((stats) => ({ mtimeMs: stats.mtimeMs, size: stats.size })));
+    this.#watch = options.watch;
   }
 
   get root(): string {
     return this.#root;
+  }
+
+  /** Наблюдение за каталогом сессий с debounce; возвращает отписку. */
+  watch(listener: () => void, debounceMs = 300): () => void {
+    const start = (): (() => void) => {
+      if (this.#watch !== undefined) {
+        return this.#watch(this.#root, listener);
+      }
+      try {
+        const watcher = fsWatch(this.#root, { recursive: true }, () => listener());
+        watcher.unref?.();
+        return () => watcher.close();
+      } catch {
+        return () => undefined;
+      }
+    };
+    let timer: NodeJS.Timeout | undefined;
+    const stop = start();
+    const debounced = (): void => {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+      }
+      timer = setTimeout(() => {
+        timer = undefined;
+        listener();
+      }, debounceMs);
+      timer.unref?.();
+    };
+    // Обернуть listener debounce: для простоты пересоздаём watcher с debounced.
+    stop();
+    const stopReal =
+      this.#watch !== undefined
+        ? this.#watch(this.#root, debounced)
+        : (() => {
+            try {
+              const watcher = fsWatch(this.#root, { recursive: true }, debounced);
+              watcher.unref?.();
+              return () => watcher.close();
+            } catch {
+              return () => undefined;
+            }
+          })();
+    void start;
+    return () => {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+      }
+      stopReal();
+    };
   }
 
   /** Список сессий воркспейса; битые логи попадают в warnings. */
@@ -179,6 +240,10 @@ export class SessionStore {
     for (const entry of entries) {
       const sessionPath = path.join(directory, entry);
       const filePath = path.join(sessionPath, 'session.v4.jsonl.zstd');
+      const locked = await this.#stat(path.join(sessionPath, 'session.lock')).then(
+        () => true,
+        () => false
+      );
       let stats;
       try {
         stats = await this.#stat(filePath);
@@ -193,18 +258,26 @@ export class SessionStore {
       try {
         const buffer = await this.#readFile(filePath);
         const lines = decompressFrames(buffer);
-        const parsed = this.#parse(lines, entry, workspacePath, filePath, stats.mtimeMs);
+        const parsed = this.#parse(lines, entry, workspacePath, filePath, stats.mtimeMs, locked);
         if (parsed === null) {
           warnings.push(`${filePath}: не удалось разобрать сессию`);
           continue;
         }
+        const cachedTitle = await this.#cachedTitle(parsed.session.summary.id);
+        const session =
+          cachedTitle === undefined
+            ? parsed.session
+            : {
+                ...parsed.session,
+                summary: { ...parsed.session.summary, title: cachedTitle }
+              };
         this.#cache.set(filePath, {
           mtimeMs: stats.mtimeMs,
           size: stats.size,
-          session: parsed.session,
+          session,
           transcript: parsed.transcript
         });
-        sessions.push(parsed.session);
+        sessions.push(session);
       } catch (error) {
         warnings.push(`${filePath}: ${error instanceof Error ? error.message : String(error)}`);
       }
@@ -223,11 +296,52 @@ export class SessionStore {
         return cached.transcript;
       }
       const lines = decompressFrames(await this.#readFile(filePath));
-      const parsed = this.#parse(lines, `session-${sessionId}`, workspacePath, filePath, stats.mtimeMs);
+      const parsed = this.#parse(
+        lines,
+        `session-${sessionId}`,
+        workspacePath,
+        filePath,
+        stats.mtimeMs,
+        await this.#stat(path.join(directory, `session-${sessionId}`, 'session.lock')).then(
+          () => true,
+          () => false
+        )
+      );
       return parsed?.transcript ?? null;
     } catch {
       return null;
     }
+  }
+
+  async #cachedTitle(sessionId: string): Promise<string | undefined> {
+    const candidates = [
+      sessionId,
+      sessionId.replace(/^session-/, ''),
+      `session-${sessionId.replace(/^session-/, '')}`
+    ];
+    for (const id of candidates) {
+      try {
+        const parsed = JSON.parse(
+          await this.#readFile(path.join(this.#cacheRoot, `${id}.json`)).then((buffer) =>
+            buffer.toString('utf8')
+          )
+        ) as Record<string, unknown>;
+        const record = parsed['record'] as Record<string, unknown> | undefined;
+        const rows = record?.['rows'] as Record<string, unknown> | undefined;
+        const title = (rows?.['title'] as { val?: unknown } | undefined)?.val;
+        if (typeof title === 'string' && title.trim() !== '') {
+          return title.trim();
+        }
+        const first = (rows?.['titleInput'] as { val?: { first?: { text?: unknown } } } | undefined)
+          ?.val?.first?.text;
+        if (typeof first === 'string' && first.trim() !== '') {
+          return first.trim();
+        }
+      } catch {
+        // кэша нет — остаётся title из лога/дата
+      }
+    }
+    return undefined;
   }
 
   #parse(
@@ -235,7 +349,8 @@ export class SessionStore {
     directoryName: string,
     workspacePath: string,
     filePath: string,
-    mtimeMs: number
+    mtimeMs: number,
+    locked = false
   ): { session: StoredSession; transcript: StoredSessionTranscript } | null {
     let sessionFrame: Record<string, unknown> | null = null;
     let preset: string | undefined;
@@ -310,6 +425,7 @@ export class SessionStore {
       workspaceId: createHash('sha256').update(path.resolve(workspacePath)).digest('hex').slice(0, 16),
       ...(title === '' ? {} : { title }),
       status: 'paused',
+      ...(locked ? { locked: true } : {}),
       ...(typeof sessionFrame['model'] === 'string' ? { model: sessionFrame['model'] } : {}),
       preset:
         preset ??
@@ -321,6 +437,7 @@ export class SessionStore {
     return {
       session: {
         summary,
+        locked,
         createdAt: new Date(createdAtMs).toISOString(),
         path: filePath,
         messageCount: messages.length

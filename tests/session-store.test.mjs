@@ -96,3 +96,65 @@ test('SessionStore: битый/чужой лог не валит панель, w
   const second = await store.list(workspace);
   assert.equal(second.sessions.length, 0);
 });
+
+test('session.lock помечает сессию занятой приложением', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'dsh-store-lock-'));
+  const workspace = '/repo/FirstOne';
+  const dir = path.join(root, encodeWorkspacePath(workspace), 'session-locked');
+  await mkdir(dir, { recursive: true });
+  await writeFile(path.join(dir, 'session.v4.jsonl.zstd'), zstdFrames(SESSION_LINES));
+  await writeFile(path.join(dir, 'session.lock'), '{}');
+  const store = new SessionStore({ root });
+  const result = await store.list(workspace);
+  assert.equal(result.sessions.length, 1);
+  assert.equal(result.sessions[0].locked, true);
+  assert.equal(result.sessions[0].summary.locked, true);
+});
+
+test('watch: debounce и отписка', async () => {
+  let listener = null;
+  const w = new SessionStore({
+    root: '/tmp/unused',
+    watch: (_root, notify) => {
+      listener = notify;
+      return () => {
+        listener = null;
+      };
+    }
+  });
+  let calls = 0;
+  const stop = w.watch(() => {
+    calls += 1;
+  }, 10);
+  listener();
+  assert.equal(calls, 0, 'debounce ещё не сработал');
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(calls, 1);
+  stop();
+  assert.equal(listener, null, 'отписка снимает watcher');
+});
+
+test('SessionStore: title из session_projcache, fallback titleInput', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'dsh-store-cache-'));
+  const cache = await mkdtemp(path.join(os.tmpdir(), 'dsh-title-cache-'));
+  const workspace = '/repo/FirstOne';
+  const dir = path.join(root, encodeWorkspacePath(workspace), 'session-cached');
+  await mkdir(dir, { recursive: true });
+  await writeFile(path.join(dir, 'session.v4.jsonl.zstd'), zstdFrames(SESSION_LINES));
+  await writeFile(
+    path.join(cache, '20cf.json'),
+    JSON.stringify({ record: { rows: { title: { val: 'Оркестратор' } } } })
+  );
+  const store = new SessionStore({ root, cacheRoot: cache });
+  const result = await store.list(workspace);
+  assert.equal(result.sessions[0].summary.title, 'Оркестратор');
+
+  await writeFile(
+    path.join(cache, '20cf.json'),
+    JSON.stringify({
+      record: { rows: { title: { val: '' }, titleInput: { val: { first: { text: 'Первое сообщение' } } } } }
+    })
+  );
+  const second = new SessionStore({ root, cacheRoot: cache }).list(workspace);
+  assert.equal((await second).sessions[0].summary.title, 'Первое сообщение');
+});

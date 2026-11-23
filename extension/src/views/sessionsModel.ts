@@ -103,7 +103,14 @@ export function bucketOf(updatedAt: string, now: Date): SessionGroupKey {
 /** Название сессии: заголовок или короткий id. */
 export function sessionLabel(session: DshSessionSummary): string {
   const title = session.title?.trim();
-  return title === undefined || title === '' ? `Сессия ${session.id.slice(0, 8)}` : title;
+  if (title !== undefined && title !== '') {
+    return title;
+  }
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(session.updatedAt ?? '');
+  if (match !== null) {
+    return `Сессия ${match[3]}.${match[2]} ${match[4]}:${match[5]}`;
+  }
+  return `Сессия ${session.id.replace(/^session-/, '').slice(0, 8)}`;
 }
 
 /** Строит состояние панели. */

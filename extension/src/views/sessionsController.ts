@@ -156,8 +156,24 @@ export class SessionsController {
     if (sessionId === this.#source.state.sessionId) {
       return;
     }
+    const summary = this.#sessions.find(
+      (session) => session.id.replace(/^session-/, '') === sessionId.replace(/^session-/, '')
+    );
+    // Сессия занята приложением DSH: не пишем/resume, только read-only история.
+    if (summary?.locked === true && this.#source.openTranscript !== undefined) {
+      await this.#source.openTranscript(sessionId);
+      return;
+    }
     try {
       await this.#source.resume(sessionId);
+      // session/resume не проигрывает историю (ADR 0002): показываем read-only.
+      if (this.#source.openTranscript !== undefined) {
+        try {
+          await this.#source.openTranscript(sessionId);
+        } catch {
+          // истории может не быть — переключение уже состоялось
+        }
+      }
       await this.refresh();
     } catch (error) {
       if (this.#source.openTranscript !== undefined) {

@@ -6,6 +6,7 @@ import { PROTOCOL_VERSION } from '@dsh-vscode/protocol';
 import { ChatViewProvider } from './views/chatViewProvider';
 import {
   notifySessionsManagerChanged,
+  notifyStoredSessionsChanged,
   openSessionHistory,
   registerSessionsView
 } from './views/sessionsView';
@@ -428,6 +429,11 @@ export function activate(context: vscode.ExtensionContext): void {
   );
 
   void refreshWorkspaceIdentity();
+  const stopSessionStoreWatch = sessionStore.watch(() => {
+    notifyStoredSessionsChanged();
+  });
+  context.subscriptions.push({ dispose: stopSessionStoreWatch });
+
   context.subscriptions.push(
     vscode.workspace.onDidChangeWorkspaceFolders(() => {
       // До перерезолва показываем имя из новых папок, не старое.

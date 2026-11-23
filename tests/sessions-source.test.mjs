@@ -127,3 +127,25 @@ test('источник сливает ACP и хранилище, fallback отк
   assert.equal(opened, '2');
   controller.dispose();
 });
+
+test('успешный resume тоже открывает read-only историю (ADR 0002)', async () => {
+  const manager = createManager([{ id: '2', workspaceId: 'ws', updatedAt: '2026-11-17T10:00:00.000Z' }]);
+  const opened = [];
+  const source = new SessionManagerSource(() => manager, {
+    openTranscript: async (id) => {
+      opened.push(id);
+    }
+  });
+  const states = [];
+  const controller = new SessionsController({
+    source,
+    view: { render: (state) => states.push(state) },
+    schedule: () => ({}),
+    cancel: () => undefined
+  });
+  await controller.refresh();
+  await controller.select('2');
+  assert.deepEqual(opened, ['2']);
+  assert.equal(manager.calls.filter(([name]) => name === 'resume').length, 1);
+  controller.dispose();
+});

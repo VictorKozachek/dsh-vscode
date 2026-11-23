@@ -520,3 +520,28 @@ test('create передаёт в session.create полный набор опци
   });
   manager.dispose();
 });
+
+test('list проходит все страницы session/list и не дублирует сессии', async () => {
+  const bridge = createBridge({
+    'session.list': async (params) => {
+      if (params.cursor === undefined) {
+        return {
+          sessions: [{ id: 'a', workspaceId: 'ws_1', updatedAt: '2026-11-17T10:00:00Z' }],
+          nextCursor: 'page-2'
+        };
+      }
+      return {
+        sessions: [
+          { id: 'a', workspaceId: 'ws_1', updatedAt: '2026-11-17T10:00:00Z' },
+          { id: 'b', workspaceId: 'ws_1', updatedAt: '2026-11-17T09:00:00Z' }
+        ]
+      };
+    }
+  });
+  const manager = createManager({ bridge, storage: createStorage(), persistence: createPersistence() });
+  const sessions = await manager.list();
+  assert.deepEqual(sessions.map((item) => item.id).sort(), ['a', 'b']);
+  assert.equal(bridge.count('session.list'), 2, 'две страницы запрошены');
+  const second = bridge.calls.filter((call) => call.method === 'session.list')[1];
+  assert.equal(second.params.cursor, 'page-2');
+});

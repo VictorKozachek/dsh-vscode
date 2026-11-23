@@ -140,6 +140,12 @@ export class SessionsTreeProvider implements vscode.TreeDataProvider<TreeNode> {
 
 /** Уведомление панели о появлении менеджера (#011 вызывает после setSessionManager). */
 let notifyManagerChanged: (() => void) | undefined;
+let notifyStoredChanged: (() => void) | undefined;
+
+/** Уведомить панель об изменении каталога сессий (watcher #025). */
+export function notifyStoredSessionsChanged(): void {
+  notifyStoredChanged?.();
+}
 
 /** Сообщить панели, что `SessionManager` появился/сменился. */
 export function notifySessionsManagerChanged(): void {
@@ -171,6 +177,9 @@ export function registerSessionsView(
   });
   notifyManagerChanged = () => {
     source.refreshManager();
+  };
+  notifyStoredChanged = () => {
+    void controller.refresh();
   };
   const controller = new SessionsController({
     source,
@@ -276,6 +285,7 @@ export function registerSessionsView(
     dispose(): void {
       visibility?.dispose();
       notifyManagerChanged = undefined;
+      notifyStoredChanged = undefined;
       controller.dispose();
       for (const command of commands) {
         command.dispose();
