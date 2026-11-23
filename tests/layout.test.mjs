@@ -1,13 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import {
-  LAYOUT_HINT_KEY,
-  MOVE_RIGHT_COMMANDS,
-  focusDsh,
-  moveDshToRight,
-  showLayoutHint
-} from '../extension/src/views/layout.ts';
+import { LAYOUT_HINT_KEY, focusDsh, moveDshToRight, showLayoutHint } from '../extension/src/views/layout.ts';
 
 function ports({ execute, answer } = {}) {
   const messages = [];
@@ -30,41 +24,13 @@ function ports({ execute, answer } = {}) {
   };
 }
 
-test('moveDshToRight: команда + verify → moved', async () => {
-  const used = [];
-  const p = ports({
-    execute: (command) => {
-      used.push(command);
-      if (command === MOVE_RIGHT_COMMANDS[1].command) {
-        return undefined;
-      }
-      throw new Error('not found');
-    }
-  });
-  p.verifyMoved = () => true;
-  assert.equal(await moveDshToRight(p), 'moved');
-  assert.deepEqual(used, [MOVE_RIGHT_COMMANDS[0].command, MOVE_RIGHT_COMMANDS[1].command]);
-  assert.equal(p.messages.length, 0);
-});
-
-test('moveDshToRight: команда резолвится, но положение не подтверждено → manual', async () => {
-  const p = ports({ execute: () => undefined });
-  p.verifyMoved = () => false;
-  assert.equal(await moveDshToRight(p), 'manual');
-  assert.ok(p.messages.some(({ message }) => /Перетащите иконку DSH/.test(message)));
-});
-
-test('moveDshToRight: без verify не объявляет moved (защита от false-positive)', async () => {
-  const p = ports({ execute: () => undefined });
-  assert.equal(await moveDshToRight(p), 'manual');
-});
-
-test('moveDshToRight: все команды недоступны → инструкция (fallback)', async () => {
+test('moveDshToRight: manual-only, понятная инструкция, без чужих QuickPick', async () => {
   const p = ports();
   assert.equal(await moveDshToRight(p), 'manual');
+  assert.equal(p.commands.length, 0, 'никакие workbench-команды не вызываются');
   assert.equal(p.messages.length, 1);
   assert.match(p.messages[0].message, /Перетащите иконку DSH/);
-  assert.deepEqual(p.messages[0].actions, ['Понятно']);
+  assert.doesNotMatch(p.messages[0].message, /не удалось/);
 });
 
 test('focusDsh: фокусирует контейнер, ошибку не бросает', async () => {
@@ -105,7 +71,7 @@ test('showLayoutHint: «Как?» показывает инструкцию че
   const storage = { get: () => undefined, set: async (k, v) => stored.set(k, v) };
   const p = ports({ answer: (message) => (message.startsWith('DSH можно') ? 'Как?' : 'Понятно') });
   await showLayoutHint(p, storage);
-  assert.ok(p.commands.some(([command]) => command.includes('move')));
+  assert.equal(p.commands.length, 0, 'без workbench-команд');
   assert.ok(p.messages.some(({ message }) => /Перетащите иконку DSH/.test(message)));
   assert.equal(stored.get(LAYOUT_HINT_KEY), true, 'подсказка помечена после первого показа');
 });
