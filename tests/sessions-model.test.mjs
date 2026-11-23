@@ -226,3 +226,17 @@ test('bucketOf: «вчера» — календарный вчерашний д�
   assert.equal(bucketOf(new Date(2026, 10, 12, 23, 59, 0).toISOString(), now), 'yesterday');
   assert.equal(bucketOf(new Date(2026, 10, 11, 23, 59, 0).toISOString(), now), 'earlier');
 });
+
+
+test('locked-сессия: бейдж и подсказка «занята приложением»', () => {
+  const view = buildSessionsView({
+    now: NOW,
+    snapshot: snapshot({ sessionId: 'other' }),
+    sessions: [session('s', '2026-11-13T10:00:00.000Z', { title: 'Чужая', locked: true })]
+  });
+  const item = view.groups.flatMap((group) => group.items).find((entry) => entry.id === 's');
+  assert.ok(item);
+  assert.equal(item.badge, 'locked');
+  assert.match(item.description, /занята приложением/);
+  assert.match(item.tooltip, /read-only/);
+});

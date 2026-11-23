@@ -104,7 +104,7 @@ test('session.lock помечает сессию занятой приложен
   await mkdir(dir, { recursive: true });
   await writeFile(path.join(dir, 'session.v4.jsonl.zstd'), zstdFrames(SESSION_LINES));
   await writeFile(path.join(dir, 'session.lock'), '{}');
-  const store = new SessionStore({ root });
+  const store = new SessionStore({ root, isLockLive: () => true });
   const result = await store.list(workspace);
   assert.equal(result.sessions.length, 1);
   assert.equal(result.sessions[0].locked, true);
@@ -157,4 +157,41 @@ test('SessionStore: title из session_projcache, fallback titleInput', async ()
   );
   const second = new SessionStore({ root, cacheRoot: cache }).list(workspace);
   assert.equal((await second).sessions[0].summary.title, 'Первое сообщение');
+});
+
+
+test('session.lock: мёртвый держатель не блокирует, кэш обновляет locked', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'dsh-store-lock-live-'));
+  const workspace = '/repo/FirstOne';
+  const dir = path.join(root, encodeWorkspacePath(workspace), 'session-live');
+  await mkdir(dir, { recursive: true });
+  await writeFile(path.join(dir, 'session.v4.jsonl.zstd'), zstdFrames(SESSION_LINES));
+  let live = false;
+  const store = new SessionStore({ root, isLockLive: () => live });
+  assert.equal((await store.list(workspace)).sessions[0].locked, false);
+
+  await writeFile(path.join(dir, 'session.lock'), '');
+  assert.equal((await store.list(workspace)).sessions[0].locked, false, 'мёртвый lock не блокирует');
+  live = true;
+  const locked = await store.list(workspace);
+  assert.equal(locked.sessions[0].locked, true);
+  assert.equal(locked.sessions[0].summary.locked, true);
+  live = false;
+  const freed = await store.list(workspace);
+  assert.equal(freed.sessions[0].locked, false, 'кэш отдаёт свежий locked');
+  assert.equal(freed.sessions[0].summary.locked, undefined);
+});
+
+test('transcript находит каталог без префикса session-', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'dsh-store-noprefix-'));
+  const workspace = '/repo/FirstOne';
+  const dir = path.join(root, encodeWorkspacePath(workspace), '588f82f1-b727-47ff-86fc-9a8ba67ad67b');
+  await mkdir(dir, { recursive: true });
+  await writeFile(path.join(dir, 'session.v4.jsonl.zstd'), zstdFrames([
+    JSON.stringify({ type: 'session', version: 4, id: '588f82f1-b727-47ff-86fc-9a8ba67ad67b', cwd: workspace, createdAt: 1 }),
+    JSON.stringify({ type: 'user/message', data: { content: [{ type: 'text', text: 'привет' }] } })
+  ]));
+  const store = new SessionStore({ root });
+  const transcript = await store.transcript(workspace, '588f82f1-b727-47ff-86fc-9a8ba67ad67b');
+  assert.equal(transcript?.messages[0].text, 'привет');
 });

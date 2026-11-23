@@ -161,7 +161,13 @@ export class SessionsController {
     );
     // Сессия занята приложением DSH: не пишем/resume, только read-only история.
     if (summary?.locked === true && this.#source.openTranscript !== undefined) {
-      await this.#source.openTranscript(sessionId);
+      try {
+        await this.#source.openTranscript(sessionId);
+      } catch {
+        this.#fail(
+          'Сессия занята приложением DSH — закройте её в DSH, чтобы продолжить здесь (доступна только read-only история).'
+        );
+      }
       return;
     }
     try {

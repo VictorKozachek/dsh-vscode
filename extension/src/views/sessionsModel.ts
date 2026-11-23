@@ -12,7 +12,7 @@ import type { DshSessionSummary } from '@dsh-vscode/protocol';
 import type { SessionSnapshot } from '../sessions/sessionManager';
 
 /** Бейдж сессии. */
-export type SessionBadge = 'active' | 'idle' | 'error';
+export type SessionBadge = 'active' | 'idle' | 'error' | 'locked';
 
 /** Строка списка. */
 export interface SessionViewItem {
@@ -194,9 +194,17 @@ function toItem(session: DshSessionSummary, activeSessionId: string | null): Ses
     ? 'active'
     : session.status === 'error'
       ? 'error'
-      : 'idle';
+      : session.locked === true
+        ? 'locked'
+        : 'idle';
   const details = [
-    active ? 'активна' : session.status === 'error' ? 'ошибка' : shortDate(session.updatedAt),
+    active
+      ? 'активна'
+      : session.status === 'error'
+        ? 'ошибка'
+        : session.locked === true
+          ? 'занята приложением'
+          : shortDate(session.updatedAt),
     session.preset ?? null,
     session.model ?? null
   ].filter((value): value is string => value !== null && value !== '');
@@ -211,6 +219,7 @@ function toItem(session: DshSessionSummary, activeSessionId: string | null): Ses
       session.preset === undefined ? null : `пресет: ${session.preset}`,
       session.model === undefined ? null : `модель: ${session.model}`,
       `обновлена: ${session.updatedAt}`,
+      session.locked === true ? 'занята приложением DSH — read-only; закройте сессию в DSH, чтобы продолжить здесь' : null,
       active ? 'клик: уже активна' : 'клик: сделать активной'
     ]
       .filter((line): line is string => line !== null)

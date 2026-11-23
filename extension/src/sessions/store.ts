@@ -8,7 +8,9 @@
  */
 
 import { createHash } from 'node:crypto';
+import { execFile } from 'node:child_process';
 import { watch as fsWatch } from 'node:fs';
+import { promisify } from 'node:util';
 import { readFile, readdir, stat } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -56,6 +58,10 @@ export interface SessionStoreOptions {
   readonly watch?: ((root: string, listener: () => void) => () => void) | undefined;
   /** Кэш заголовков приложения DSH (session_projcache). */
   readonly cacheRoot?: string | undefined;
+  /** Жив ли держатель session.lock (тесты подменяют; по умолчанию lsof). */
+  readonly isLockLive?:
+    | ((lockPath: string, mtimeMs: number) => Promise<boolean> | boolean)
+    | undefined;
 }
 
 interface CacheEntry {
@@ -155,6 +161,7 @@ function meaningfulUserText(text: string): string {
 export class SessionStore {
   readonly #root: string;
   readonly #cacheRoot: string;
+  readonly #isLockLive: (lockPath: string, mtimeMs: number) => Promise<boolean> | boolean;
   readonly #readFile: (filePath: string) => Promise<Buffer>;
   readonly #readdir: (directory: string) => Promise<readonly string[]>;
   readonly #stat: (filePath: string) => Promise<{ mtimeMs: number; size: number }>;
@@ -166,6 +173,20 @@ export class SessionStore {
     this.#cacheRoot =
       options.cacheRoot ??
       path.join(os.homedir(), '.dsh', 'storages', 'session_projcache', 'sessions');
+    this.#isLockLive =
+      options.isLockLive ??
+      (async (lockPath) => {
+        try {
+          const { stdout } = await promisify(execFile)('lsof', ['-t', lockPath], {
+            timeout: 1000
+          });
+          return stdout.trim() !== '';
+        } catch (error) {
+          // lsof нет (Windows/не установлен) — консервативно считаем занятой;
+          // lsof ответил «нет процесса» (код 1) — лок устарел.
+          return (error as NodeJS.ErrnoException).code === 'ENOENT';
+        }
+      });
     this.#readFile = options.readFile ?? ((filePath) => readFile(filePath));
     this.#readdir = options.readdir ?? ((directory) => readdir(directory));
     this.#stat =
@@ -240,10 +261,10 @@ export class SessionStore {
     for (const entry of entries) {
       const sessionPath = path.join(directory, entry);
       const filePath = path.join(sessionPath, 'session.v4.jsonl.zstd');
-      const locked = await this.#stat(path.join(sessionPath, 'session.lock')).then(
-        () => true,
-        () => false
-      );
+      const lockPath = path.join(sessionPath, 'session.lock');
+      const lockStats = await this.#stat(lockPath).catch(() => null);
+      const locked =
+        lockStats !== null ? await this.#isLockLive(lockPath, lockStats.mtimeMs) : false;
       let stats;
       try {
         stats = await this.#stat(filePath);
@@ -252,7 +273,13 @@ export class SessionStore {
       }
       const cached = this.#cache.get(filePath);
       if (cached !== undefined && cached.mtimeMs === stats.mtimeMs && cached.size === stats.size) {
-        sessions.push(cached.session);
+        const summary = { ...cached.session.summary };
+        if (locked) {
+          summary.locked = true;
+        } else {
+          delete summary.locked;
+        }
+        sessions.push({ ...cached.session, locked, summary });
         continue;
       }
       try {
@@ -288,7 +315,23 @@ export class SessionStore {
   /** История сессии (read-only); null — лог не найден/битый. */
   async transcript(workspacePath: string, sessionId: string): Promise<StoredSessionTranscript | null> {
     const directory = path.join(this.#root, encodeWorkspacePath(workspacePath));
-    const filePath = path.join(directory, `session-${sessionId}`, 'session.v4.jsonl.zstd');
+    const candidates = [
+      path.join(directory, `session-${sessionId}`, 'session.v4.jsonl.zstd'),
+      path.join(directory, sessionId, 'session.v4.jsonl.zstd')
+    ];
+    const filePath =
+      (await this.#stat(candidates[0] ?? '').then(
+        () => candidates[0],
+        () => null
+      )) ??
+      (await this.#stat(candidates[1] ?? '').then(
+        () => candidates[1],
+        () => null
+      ));
+    if (filePath === undefined || filePath === null) {
+      return null;
+    }
+    const sessionDirectory = path.dirname(filePath);
     try {
       const stats = await this.#stat(filePath);
       const cached = this.#cache.get(filePath);
@@ -302,7 +345,7 @@ export class SessionStore {
         workspacePath,
         filePath,
         stats.mtimeMs,
-        await this.#stat(path.join(directory, `session-${sessionId}`, 'session.lock')).then(
+        await this.#stat(path.join(sessionDirectory, 'session.lock')).then(
           () => true,
           () => false
         )

@@ -89,7 +89,15 @@ export class SessionManagerSource implements SessionsSource {
   }
 
   async list(): Promise<readonly DshSessionSummary[]> {
-    const acp = this.#manager === null ? [] : await this.#manager.list();
+    let acp: readonly DshSessionSummary[] = [];
+    if (this.#manager !== null) {
+      try {
+        acp = await this.#manager.list();
+      } catch {
+        // ACP офлайн/упал — показываем хотя бы читаемые сессии хранилища.
+        acp = [];
+      }
+    }
     const stored = this.#getStoredSessions === undefined ? [] : await this.#getStoredSessions();
     return mergeSessionSources(acp, stored, this.state.sessionId);
   }
