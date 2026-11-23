@@ -804,7 +804,7 @@ async function kanbanCard(
   const workspaceRoots = (vscode.workspace.workspaceFolders ?? []).map(
     (folder) => folder.uri.fsPath
   );
-  const selected = selectCardFile(matches, workspaceRoots);
+  const selected = selectCardFile(matches, workspaceRoots, cardId);
   if (selected === null) {
     // Нет карточки или id в разных workspace-корнях — не угадываем.
     return null;
@@ -894,9 +894,21 @@ async function runKanbanAction(
 let boardVisible = false;
 let lastKanbanSnapshot: Map<string, KanbanCard> | undefined;
 let dispatcherRunning = false;
+let dispatcherPending = false;
+
+function finishDispatcher(): void {
+  dispatcherRunning = false;
+  if (dispatcherPending) {
+    dispatcherPending = false;
+    void runFallbackDispatcher();
+  }
+}
 
 async function runFallbackDispatcher(): Promise<void> {
   if (dispatcherRunning) {
+    // Событие пришло во время медленной доставки — не теряем его, а повторяем
+    // проход после завершения текущего.
+    dispatcherPending = true;
     return;
   }
   dispatcherRunning = true;
@@ -909,11 +921,11 @@ async function runFallbackDispatcher(): Promise<void> {
   if (plugin.installed) {
     // Плагин активен — его сторож рассылает наряды, дублей не делаем.
     lastKanbanSnapshot = undefined;
-    dispatcherRunning = false;
+    finishDispatcher();
     return;
   }
   if (dshRuntime === undefined) {
-    dispatcherRunning = false;
+    finishDispatcher();
     return;
   }
   const rolesPath = path.join(repoRoot, '.kanban', '.watcher-roles.json');
@@ -926,7 +938,7 @@ async function runFallbackDispatcher(): Promise<void> {
       ...(typeof parsed['dispatcher'] === 'string' ? { dispatcher: parsed['dispatcher'] } : {})
     };
   } catch {
-    dispatcherRunning = false;
+    finishDispatcher();
     return;
   }
   const columns = kanbanProvider?.columns ?? [];
@@ -994,7 +1006,7 @@ async function runFallbackDispatcher(): Promise<void> {
     if (result.failed.length > 0) {
       // Оставляем предыдущий снимок: следующий refresh повторит недоставленные
       // наряды, а доставленные погасит state.
-      dispatcherRunning = false;
+      finishDispatcher();
       return;
     }
   } catch (error) {
@@ -1003,7 +1015,7 @@ async function runFallbackDispatcher(): Promise<void> {
     );
   }
   lastKanbanSnapshot = next;
-  dispatcherRunning = false;
+  finishDispatcher();
 }
 
 async function buildKanbanBoardData(): Promise<BoardDataDto> {
