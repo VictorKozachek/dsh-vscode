@@ -57,6 +57,10 @@ export interface BoardDispatchPort {
   openCard(filePath: string): Promise<void> | void;
   create(): Promise<void> | void;
   close(): Promise<void> | void;
+  action(id: string, action: 'promote' | 'backlog' | 'merge'): Promise<void> | void;
+  newTask(): Promise<void> | void;
+  openBranch(id: string, branch: string): Promise<void> | void;
+  openDiff(filePath: string): Promise<void> | void;
 }
 
 export interface ChatDispatchOptions {
@@ -161,6 +165,22 @@ export async function dispatchWebviewMessage(
   }
   if (message.kind === 'boardClose') {
     await options.board?.close();
+    return;
+  }
+  if (message.kind === 'boardNewTask') {
+    await options.board?.newTask();
+    return;
+  }
+  if (message.kind === 'boardAction') {
+    await options.board?.action(message.id, message.action);
+    return;
+  }
+  if (message.kind === 'boardOpenBranch') {
+    await options.board?.openBranch(message.id, message.branch);
+    return;
+  }
+  if (message.kind === 'boardOpenDiff') {
+    await options.board?.openDiff(message.path);
     return;
   }
 

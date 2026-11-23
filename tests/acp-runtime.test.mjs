@@ -390,3 +390,28 @@ test('реальный Electron (ELECTRON_RUN_AS_NODE=1) запускает env-
   assert.ok(Array.isArray(list.sessions));
   await runtime.stop();
 });
+
+test('promptSession: наряд в конкретную сессию через ACP session/prompt', async () => {
+  const { runtime } = await harness();
+  try {
+    await runtime.start();
+    assert.equal(runtime.state, 'running');
+    const result = await runtime.promptSession('sess-1', 'Доска: карточка #7 ждёт ревью');
+    assert.ok(result !== undefined);
+  } finally {
+    await runtime.dispose();
+  }
+});
+
+test('resumeSession + promptSession: доставка в сохранённую сессию другого процесса', async () => {
+  const { runtime } = await harness();
+  try {
+    await runtime.start();
+    const resumed = await runtime.resumeSession('session-existing');
+    assert.ok(resumed !== undefined);
+    const result = await runtime.promptSession('session-existing', 'наряд из VS Code');
+    assert.ok(result !== undefined);
+  } finally {
+    await runtime.dispose();
+  }
+});

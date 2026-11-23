@@ -139,6 +139,10 @@ export type WebviewMessage =
   | { readonly kind: 'boardOpenCard'; readonly path: string }
   | { readonly kind: 'boardCreate' }
   | { readonly kind: 'boardClose' }
+  | { readonly kind: 'boardNewTask' }
+  | { readonly kind: 'boardAction'; readonly id: string; readonly action: 'promote' | 'backlog' | 'merge' }
+  | { readonly kind: 'boardOpenBranch'; readonly id: string; readonly branch: string }
+  | { readonly kind: 'boardOpenDiff'; readonly path: string }
   | { readonly kind: 'showBoard' }
   | { readonly kind: 'panelTab'; readonly tab: 'chat' | 'board' };
 
@@ -160,6 +164,10 @@ export const WEBVIEW_MESSAGE_TYPES = [
   'boardOpenCard',
   'boardCreate',
   'boardClose',
+  'boardNewTask',
+  'boardAction',
+  'boardOpenBranch',
+  'boardOpenDiff',
   'showBoard',
   'panelTab'
 ] as const;
@@ -316,6 +324,26 @@ export function parseWebviewMessage(raw: unknown): WebviewMessage | null {
   }
   if (type === 'boardClose') {
     return { kind: 'boardClose' };
+  }
+  if (type === 'boardNewTask') {
+    return { kind: 'boardNewTask' };
+  }
+  if (type === 'boardOpenBranch') {
+    const id = typeof record['id'] === 'string' ? record['id'] : '';
+    const branch = typeof record['branch'] === 'string' ? record['branch'] : '';
+    return id === '' ? null : { kind: 'boardOpenBranch', id, branch };
+  }
+  if (type === 'boardOpenDiff') {
+    const path = typeof record['path'] === 'string' ? record['path'] : '';
+    return path === '' ? null : { kind: 'boardOpenDiff', path };
+  }
+  if (type === 'boardAction') {
+    const id = typeof record['id'] === 'string' ? record['id'] : '';
+    const action = record['action'];
+    if (id === '' || (action !== 'promote' && action !== 'backlog' && action !== 'merge')) {
+      return null;
+    }
+    return { kind: 'boardAction', id, action };
   }
   return null;
 }
@@ -547,6 +575,10 @@ export class ChatSession {
       message.kind === 'boardOpenCard' ||
       message.kind === 'boardCreate' ||
       message.kind === 'boardClose' ||
+      message.kind === 'boardNewTask' ||
+      message.kind === 'boardAction' ||
+      message.kind === 'boardOpenBranch' ||
+      message.kind === 'boardOpenDiff' ||
       message.kind === 'showBoard' ||
       message.kind === 'panelTab'
     ) {

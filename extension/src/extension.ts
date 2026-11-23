@@ -1,4 +1,4 @@
-import { readdir, stat } from 'node:fs/promises';
+import { mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import * as vscode from 'vscode';
@@ -34,11 +34,18 @@ import {
 } from './views/contextInspectorView';
 import { buildContextInspector } from './views/contextInspector';
 import { registerKanban, type KanbanProvider, KANBAN_OPEN_COMMAND } from './views/kanbanView';
-import { groupKanbanCards, KANBAN_COLUMNS } from './views/kanban';
+import { groupKanbanCards, parseKanbanCard, KANBAN_COLUMNS } from './views/kanban';
 import { detectKanbanPlugin } from './views/kanbanPlugin';
+import { runCardAction } from './kanban/actions';
+import { selectCardFile } from './kanban/lookup';
+import { dispatchNotices } from './kanban/dispatcher';
+import { createDispatcherLoop } from './kanban/dispatcherLoop';
+import type { KanbanCard } from './views/kanban';
 import { isKanbanBoardAvailable } from './views/kanbanAvailability';
 import type { BoardDataDto } from './views/chatHtml';
 import { createVscodeTerminalSession } from './terminal/vscodeTerminal';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { collectWorkspaceDiagnostics } from './diagnostics/vscodeDiagnostics';
 import type { ContextPack } from './context/contextLoader';
 import type { DshWorkspaceRuntime } from './workspace/dshRuntime';
@@ -50,7 +57,8 @@ import {
 } from './workspace/remote';
 import { resolveWorkspace, type ResolvedWorkspace } from './workspace/resolver';
 import { discoverRuntime } from './runtime/discovery';
-import type { AcpRuntime, RuntimeState } from './runtime/acpRuntime';
+import { AcpRuntime, type RuntimeState } from './runtime/acpRuntime';
+import { deliverToSession } from './kanban/delivery';
 
 /**
  * Идентификаторы команд расширения. Совпадают с `contributes.commands`
@@ -348,6 +356,34 @@ export function activate(context: vscode.ExtensionContext): void {
       },
       close: () => {
         boardVisible = false;
+      },
+      action: async (id, action) => {
+        await runKanbanAction(id, action);
+      },
+      newTask: async () => {
+        const title = await vscode.window.showInputBox({
+          prompt: 'Название новой задачи',
+          placeHolder: 'Например: Панель сессий'
+        });
+        if (title !== undefined && title.trim() !== '') {
+          await runKanbanAction(undefined, 'newTask', title.trim());
+        }
+      },
+      openBranch: async (id, branch) => {
+        // git.openBranch в VS Code 1.147 нет — честно показываем имя ветки.
+        await vscode.window.showInformationMessage(
+          `#${id}: ветка ${branch === '' ? 'не создана' : branch}`
+        );
+      },
+      openDiff: async (filePath) => {
+        try {
+          await vscode.commands.executeCommand(
+            'git.openChange',
+            vscode.Uri.file(filePath)
+          );
+        } catch {
+          await vscode.commands.executeCommand(KANBAN_OPEN_COMMAND, filePath);
+        }
       }
     },
     settings: {
@@ -412,6 +448,7 @@ export function activate(context: vscode.ExtensionContext): void {
       if (boardVisible && lastBoardData !== undefined) {
         void postKanbanBoard();
       }
+      void requestKanbanDispatch.request();
     }
   });
 
@@ -472,6 +509,11 @@ export function activate(context: vscode.ExtensionContext): void {
     setDiffController(runtime.diff ?? null);
     lastContextPack = runtime.contextPack;
     log.appendLine(`воркспейс ${runtime.workspaceId}: рантайм подключён (${runtime.state})`);
+    // Карточки могли ждать роль до появления ACP-рантайма — объявляем их сейчас.
+    void kanbanProvider
+      ?.refresh()
+      .then(() => requestKanbanDispatch.request())
+      .catch(() => undefined);
     const openMode = vscode.workspace
       .getConfiguration('dsh')
       .get<ChatEditorOpenMode>('chat.editorOpen', 'onSessionSelect');
@@ -748,7 +790,218 @@ function maybeWarnRemoteRuntime(): void {
 }
 
 let lastBoardData: BoardDataDto | undefined;
+
+async function kanbanRepoRoot(): Promise<string> {
+  return vscode.workspace.workspaceFolders?.[0]?.uri?.fsPath ?? process.cwd();
+}
+
+async function kanbanCard(
+  cardId: string
+): Promise<{ card: KanbanCard; root: string; workspaceRoot: string } | null> {
+  // Сырые файлы, а не слитая модель: mergeKanbanCards уже потерял бы дубли id.
+  const findFiles = (vscode.workspace as { findFiles?: unknown }).findFiles;
+  if (typeof findFiles !== 'function') {
+    return null;
+  }
+  const files = await vscode.workspace.findFiles('**/.kanban/tasks/*.md');
+  const matches = files
+    .filter((uri) => path.basename(uri.fsPath, '.md') === cardId)
+    .map((uri) => uri.fsPath);
+  const workspaceRoots = (vscode.workspace.workspaceFolders ?? []).map(
+    (folder) => folder.uri.fsPath
+  );
+  const selected = selectCardFile(matches, workspaceRoots, cardId);
+  if (selected === null) {
+    // Нет карточки или id в разных workspace-корнях — не угадываем.
+    return null;
+  }
+  const raw = await readFile(selected.filePath, 'utf8');
+  const card = parseKanbanCard(raw, selected.filePath);
+  return { card, root: selected.cardRoot, workspaceRoot: selected.workspaceRoot };
+}
+
+async function kanbanOwner(_cardId: string, card: KanbanCard, repoRoot: string): Promise<string | undefined> {
+  if (card.owner !== '') {
+    return card.owner;
+  }
+  try {
+    const raw = await readFile(path.join(repoRoot, '.kanban', '.watcher-roles.json'), 'utf8');
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (typeof parsed['worker'] === 'string') {
+      return parsed['worker'];
+    }
+  } catch {
+    // нет карты ролей
+  }
+  try {
+    const raw = await readFile(path.join(repoRoot, '.kanban', '.workers.json'), 'utf8');
+    const workers = JSON.parse(raw) as unknown;
+    if (Array.isArray(workers) && typeof workers[0] === 'string') {
+      return workers[0];
+    }
+  } catch {
+    // пул не задан
+  }
+  return undefined;
+}
+
+async function runKanbanAction(
+  id: string | undefined,
+  action: 'promote' | 'backlog' | 'merge' | 'newTask',
+  title?: string
+): Promise<void> {
+  const located = id === undefined ? null : await kanbanCard(id);
+  const boardRoot =
+    located?.workspaceRoot ??
+    vscode.workspace.workspaceFolders?.[0]?.uri?.fsPath ??
+    (await kanbanRepoRoot());
+  const repoRoot = located?.root ?? boardRoot;
+  // task-commit.sh запускается только из основного чекаута, а карточка ready
+  // живёт в worktrees/<id> — для merge берём корень доски.
+  const commandRoot = action === 'merge' ? boardRoot : repoRoot;
+  if (id !== undefined && located === null) {
+    await vscode.window.showErrorMessage(
+      `Kanban: карточка #${id} не найдена однозначно (нет карточки или одинаковый id в нескольких корнях).`
+    );
+    return;
+  }
+  const owner =
+    action === 'promote' && id !== undefined && located !== null
+      ? await kanbanOwner(id, located.card, boardRoot)
+      : undefined;
+  const result = await runCardAction(
+    {
+      repoRoot: commandRoot,
+      execScript: async (script, args) => {
+        const { stdout, stderr } = await promisify(execFile)(
+          path.join(commandRoot, script),
+          [...args],
+          { cwd: commandRoot, timeout: 120_000 }
+        );
+        return { code: 0, stdout, stderr };
+      },
+      confirm: async (message) => {
+        const answer = await vscode.window.showWarningMessage(message, 'Да', 'Нет');
+        return answer === 'Да';
+      },
+      showError: (message) => {
+        void vscode.window.showErrorMessage(message);
+      },
+      log: (line) => outputChannel?.appendLine(line)
+    },
+    { action, ...(id === undefined ? {} : { cardId: id }), ...(title === undefined ? {} : { title }), ...(owner === undefined ? {} : { owner }) }
+  );
+  if (result.ok) {
+    await vscode.window.showInformationMessage(`Kanban: ${result.message}`);
+    await kanbanProvider?.refresh();
+    await postKanbanBoard();
+  }
+}
 let boardVisible = false;
+let lastKanbanSnapshot: Map<string, KanbanCard> | undefined;
+async function runFallbackDispatcher(): Promise<void> {
+  const repoRoot = await kanbanRepoRoot();
+  const profile = vscode.workspace.getConfiguration('dsh').get<string>('profile') ?? 'acp';
+  const plugin = await detectKanbanPlugin({
+    homeDirectory: process.env['HOME'] ?? process.env['USERPROFILE'] ?? '',
+    profile
+  });
+  if (plugin.installed) {
+    // Плагин активен — его сторож рассылает наряды, дублей не делаем.
+    lastKanbanSnapshot = undefined;
+    return;
+  }
+  if (dshRuntime === undefined) {
+    return;
+  }
+  const rolesPath = path.join(repoRoot, '.kanban', '.watcher-roles.json');
+  let roles: { reviewer?: string; verifier?: string; dispatcher?: string } = {};
+  try {
+    const parsed = JSON.parse(await readFile(rolesPath, 'utf8')) as Record<string, unknown>;
+    roles = {
+      ...(typeof parsed['reviewer'] === 'string' ? { reviewer: parsed['reviewer'] } : {}),
+      ...(typeof parsed['verifier'] === 'string' ? { verifier: parsed['verifier'] } : {}),
+      ...(typeof parsed['dispatcher'] === 'string' ? { dispatcher: parsed['dispatcher'] } : {})
+    };
+  } catch {
+    return;
+  }
+  const columns = kanbanProvider?.columns ?? [];
+  const next = new Map<string, KanbanCard>();
+  for (const card of columns.flatMap((column) => column.cards)) {
+    next.set(card.id, card);
+  }
+  const statePath = path.join(repoRoot, '.kanban', '.watcher-state.json');
+  const runtime = dshRuntime;
+  try {
+    const result = await dispatchNotices(lastKanbanSnapshot ?? new Map(), next, roles, {
+      readState: async () => {
+        try {
+          return JSON.parse(await readFile(statePath, 'utf8')) as Record<string, unknown>;
+        } catch {
+          return {};
+        }
+      },
+      writeState: async (state) => {
+        await mkdir(path.dirname(statePath), { recursive: true });
+        await writeFile(statePath, `${JSON.stringify(state, null, 2)}\n`);
+      },
+      deliver: async (notices) => {
+        const delivered: string[] = [];
+        for (const notice of notices) {
+          try {
+            try {
+              await runtime.promptSession(notice.sessionId, notice.text);
+            } catch {
+              // Offline-fallback: живая сессия роли в другом процессе
+              // недоступна (session.lock/UI), временный ACP-рантайм лишь
+              // продолжает сохранённую сессию. Live-канал — плагин (#034).
+              const configuration = vscode.workspace.getConfiguration('dsh');
+              const delivery = await deliverToSession(
+                () =>
+                  new AcpRuntime({
+                    workspacePath: repoRoot,
+                    executablePath: configuration.get<string>('executablePath') ?? 'dsh',
+                    profile: configuration.get<string>('profile') ?? 'acp',
+                    homeDirectory: process.env['HOME'] ?? process.env['USERPROFILE'] ?? '',
+                    requestTimeoutMs: 30_000,
+                    shutdownGraceMs: 1000
+                  }),
+                notice.sessionId,
+                notice.text
+              );
+              if (!delivery.ok) {
+                throw new Error(delivery.error ?? 'доставка не удалась');
+              }
+            }
+            delivered.push(notice.key);
+          } catch (error) {
+            outputChannel?.appendLine(
+              `dispatcher: наряд ${notice.key} не доставлен: ${error instanceof Error ? error.message : String(error)}`
+            );
+          }
+        }
+        return delivered;
+      },
+      log: (line) => outputChannel?.appendLine(line)
+    });
+    if (result.delivered.length > 0) {
+      outputChannel?.appendLine(`dispatcher: доставлено ${String(result.delivered.length)} наряда(ов)`);
+    }
+    if (result.failed.length > 0) {
+      // Оставляем предыдущий снимок: следующий refresh повторит недоставленные
+      // наряды, а доставленные погасит state.
+      return;
+    }
+  } catch (error) {
+    outputChannel?.appendLine(
+      `dispatcher: ошибка — ${error instanceof Error ? error.message : String(error)}`
+    );
+  }
+  lastKanbanSnapshot = next;
+}
+
+const requestKanbanDispatch = createDispatcherLoop(runFallbackDispatcher);
 
 async function buildKanbanBoardData(): Promise<BoardDataDto> {
   const loaded = kanbanProvider?.columns ?? [];
