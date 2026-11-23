@@ -31,6 +31,8 @@ export const SESSIONS_COMMANDS = {
 export interface SessionsViewOptions {
   readonly getManager: () => SessionManager | null;
   readonly log: (line: string) => void;
+  /** Выбор сессии в списке — хук для большого чата (#032). */
+  readonly onSessionSelected?: ((sessionId: string) => void) | undefined;
 }
 
 type TreeNode = SessionsNode;
@@ -154,12 +156,14 @@ export function registerSessionsView(
     vscode.commands.registerCommand(SESSIONS_COMMANDS.select, async (sessionId: unknown) => {
       if (typeof sessionId === 'string' && sessionId !== '') {
         await controller.select(sessionId);
+        options.onSessionSelected?.(sessionId);
       }
     }),
     vscode.commands.registerCommand(SESSIONS_COMMANDS.resume, async (node: unknown) => {
       const sessionId = idOf(node);
       if (sessionId !== undefined) {
         await controller.select(sessionId);
+        options.onSessionSelected?.(sessionId);
       }
     }),
     vscode.commands.registerCommand(SESSIONS_COMMANDS.stop, async () => {

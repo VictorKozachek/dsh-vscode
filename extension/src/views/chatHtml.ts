@@ -138,7 +138,9 @@ export type WebviewMessage =
   | { readonly kind: 'boardInstall' }
   | { readonly kind: 'boardOpenCard'; readonly path: string }
   | { readonly kind: 'boardCreate' }
-  | { readonly kind: 'boardClose' };
+  | { readonly kind: 'boardClose' }
+  | { readonly kind: 'showBoard' }
+  | { readonly kind: 'panelTab'; readonly tab: 'chat' | 'board' };
 
 /** Типы сообщений WebView → extension (для проверки паритета с webview/). */
 export const WEBVIEW_MESSAGE_TYPES = [
@@ -157,7 +159,9 @@ export const WEBVIEW_MESSAGE_TYPES = [
   'boardInstall',
   'boardOpenCard',
   'boardCreate',
-  'boardClose'
+  'boardClose',
+  'showBoard',
+  'panelTab'
 ] as const;
 
 /** Статус потока ответа в панели. */
@@ -222,7 +226,13 @@ export type ExtensionMessage =
   | { readonly type: 'composerDraft'; readonly text: string }
   | { readonly type: 'replaceFeed'; readonly records: readonly FeedRecordDto[] }
   | { readonly type: 'settingsOpen'; readonly values: Readonly<Record<string, unknown>> }
-  | { readonly type: 'boardOpen'; readonly data: BoardDataDto };
+  | { readonly type: 'boardOpen'; readonly data: BoardDataDto }
+  | {
+      readonly type: 'panelMode';
+      readonly editor: boolean;
+      readonly boardAvailable: boolean;
+      readonly activeTab: 'chat' | 'board';
+    };
 
 /**
  * Разбирает сообщение из WebView. Возвращает `null`, если сообщение не по
@@ -273,6 +283,16 @@ export function parseWebviewMessage(raw: unknown): WebviewMessage | null {
   }
   if (type === 'retryChat') {
     return { kind: 'retryChat' };
+  }
+  if (type === 'showBoard') {
+    return { kind: 'showBoard' };
+  }
+  if (type === 'panelTab') {
+    const tab = record['tab'];
+    if (tab !== 'chat' && tab !== 'board') {
+      return null;
+    }
+    return { kind: 'panelTab', tab };
   }
   if (type === 'settingsApply') {
     const values = record['values'];
@@ -526,7 +546,9 @@ export class ChatSession {
       message.kind === 'boardInstall' ||
       message.kind === 'boardOpenCard' ||
       message.kind === 'boardCreate' ||
-      message.kind === 'boardClose'
+      message.kind === 'boardClose' ||
+      message.kind === 'showBoard' ||
+      message.kind === 'panelTab'
     ) {
       return [];
     }

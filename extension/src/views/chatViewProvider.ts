@@ -61,6 +61,9 @@ export interface ChatViewProviderOptions {
   readonly board?: BoardDispatchPort | undefined;
   /** Панель закрыта — сбросить host-флаги вроде boardVisible (#036). */
   readonly onViewDisposed?: (() => void) | undefined;
+  /** Кнопка «Доска» из webview (#032). */
+  readonly onShowBoard?: (() => Promise<void> | void) | undefined;
+  readonly onPanelTab?: ((tab: 'chat' | 'board') => Promise<void> | void) | undefined;
 }
 
 const MAX_MESSAGES = 200;
@@ -231,7 +234,9 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
       approvals: this.#approvals,
       chatSession: this.#chatSession,
       settings: this.#options.settings,
-      board: this.#options.board
+      board: this.#options.board,
+      onShowBoard: this.#options.onShowBoard,
+      onPanelTab: this.#options.onPanelTab
     });
     if (message.kind === 'ready') {
       this.#ready = true;
