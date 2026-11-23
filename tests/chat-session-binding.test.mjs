@@ -333,3 +333,19 @@ test('offline без локальной истории — historyState unavaila
   assert.equal(sessionMessage.session.historyState, 'unavailable');
   controller.dispose();
 });
+
+test('syncNow: шапка получает читаемое имя, id сессии не попадает в composer', () => {
+  const bridge = createBridge();
+  const sessions = createSessions({ sessionId: 'session-6b8d090d-8852-4f60', title: null, status: 'active' });
+  sessions.setDraft('session-6b8d090d-8852-4f60', 'session-6b8d090d-8852-4f60');
+  const { controller, posts } = createController(bridge, sessions);
+
+  controller.syncNow();
+  const session = posts.filter((message) => message.type === 'chatSession').at(-1);
+  assert.ok(session, 'chatSession отправлен');
+  assert.equal(session.session.sessionId, 'session-6b8d090d-8852-4f60');
+  assert.match(session.session.title, /^Сессия /);
+  assert.ok(!session.session.title.includes('session-'));
+  const draft = posts.filter((message) => message.type === 'composerDraft').at(-1);
+  assert.equal(draft.text, '', 'id сессии не должен быть черновиком');
+});
