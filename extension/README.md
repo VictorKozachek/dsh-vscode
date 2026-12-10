@@ -18,18 +18,21 @@
 4. Перезагрузите окно по предложению после установки (или выполните
    `Developer: Reload Window`).
 
-Архив проверяется по SHA-512 и по `package.json` (`name=@deepseek-ai/dsh`,
-версия должна совпасть с pinned `0.2.2-rc.1`); при ошибке staging удаляется,
-рабочий рантайм не подменяется.
+Архив скачивается потоково в staging с инкрементальным SHA-512 (таймаут —
+на простой, а не на весь файл), проверяется по checksum и `package.json`
+(`name=@deepseek-ai/dsh`, версия должна совпасть с pinned `0.2.2-rc.1`).
+Подмена атомарна: старый рантайм уходит в backup, удаляется только после
+успешного `rename`; при ошибке staging удаляется, рабочий рантайм остаётся.
 
 ## Откуда берётся рантайм
 
 Порядок поиска (`extension/src/runtime/discovery.ts`):
 
-1. bundled — `globalStorage/runtime/lib/bin.js` (то, что поставил VSIX);
-2. `dsh.executablePath` — явный путь/имя (явный несуществующий путь — ошибка
-   без fallback; дефолтное `dsh` ищется в PATH);
-3. `dsh` в PATH;
+1. **явный** `dsh.executablePath` (не дефолтный `dsh`) — договор пользователя:
+   закрепляет путь/версию и не проигрывает bundled;
+2. bundled — `globalStorage/runtime/lib/bin.js` (то, что поставил VSIX);
+3. `dsh.executablePath = "dsh"` (дефолт) / `dsh` в PATH — явный несуществующий
+   пользовательский путь по-прежнему ошибка без fallback;
 4. профиль `~/.dsh/profiles/<profile>/node_modules/.bin/dsh`;
 5. `npx @deepseek-ai/dsh@0.2.2-rc.1` — последний резерв.
 

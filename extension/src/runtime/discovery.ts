@@ -114,6 +114,53 @@ export async function discoverRuntime(
     return version;
   };
 
+  // 0. Явный не-дефолтный dsh.executablePath — договор пользователя: он
+  // закрепляет путь/версию и не должен молча проигрывать bundled (§16.2).
+  const explicitRaw = options.executablePath?.trim();
+  const explicitCustom =
+    explicitRaw !== undefined && explicitRaw !== '' && explicitRaw !== 'dsh';
+  if (explicitRaw !== undefined && explicitCustom) {
+    const looksLikePath = explicitRaw.includes('/') || explicitRaw.includes('\\');
+    let resolved: string | undefined;
+    if (looksLikePath) {
+      if (await isFile(explicitRaw)) {
+        resolved = explicitRaw;
+      }
+    } else {
+      const foundInPath = await which(explicitRaw);
+      if (foundInPath !== null) {
+        resolved = foundInPath;
+      }
+    }
+    if (resolved === undefined) {
+      attempts.push(`setting: ${explicitRaw} не найден (fallback запрещён)`);
+      return {
+        status: 'missing',
+        instructions: `DSH runtime не найден по dsh.executablePath: ${explicitRaw}.\n${RUNTIME_INSTALL_INSTRUCTIONS}`,
+        attempts
+      };
+    }
+    const version = await checkVersion('setting', resolved);
+    if (
+      version === undefined ||
+      options.expectedVersion === undefined ||
+      version === options.expectedVersion
+    ) {
+      return found(attempts, {
+        command: resolved,
+        args: ['--profile', profile],
+        source: 'setting',
+        displayPath: looksLikePath ? explicitRaw : `${explicitRaw} (${resolved})`
+      });
+    }
+    attempts.push(`setting: версия ${version} несовместима`);
+    return {
+      status: 'missing',
+      instructions: `DSH из dsh.executablePath имеет версию ${version}, ожидается ${options.expectedVersion}.\nУкажите другой путь в dsh.executablePath или обновите рантайм.`,
+      attempts
+    };
+  }
+
   // 1. Bundled-рантайм расширения (самодостаточный VSIX, #028).
   const bundled = options.bundledPath?.trim();
   if (bundled !== undefined && bundled !== '') {

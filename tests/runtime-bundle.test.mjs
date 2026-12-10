@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { register } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
@@ -154,6 +154,79 @@ test('#028: офлайн — ошибка установки, discovery оста
       allowNpxFallback: false
     });
     assert.equal(discovery.status, 'missing');
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+
+test('#028: потоковая загрузка тела и прогресс по байтам', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'dsh-runtime-stream-'));
+  const buffer = archive();
+  const progress = [];
+  try {
+    const result = await installBundledRuntime({
+      globalStorageDirectory: root,
+      downloadUrl: 'https://example.test/dsh-runtime.tar.gz',
+      checksum: integrity(buffer),
+      onProgress: (message) => progress.push(message),
+      fetch: async () => ({
+        ok: true,
+        status: 200,
+        headers: { get: (name) => (name === 'content-length' ? String(buffer.length) : null) },
+        body: (async function* () {
+          yield buffer.subarray(0, 7);
+          yield buffer.subarray(7);
+        })()
+      }),
+      extract: async (_archivePath, destination) => extractTo(destination)
+    });
+    assert.equal(result.ok, true, result.error);
+    assert.ok(progress.some((line) => /SHA-512|скачано/.test(line)));
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('#028: обновление версии заменяет рантайм через backup без остатков', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'dsh-runtime-update-'));
+  try {
+    const first = await installBundledRuntime({
+      globalStorageDirectory: root,
+      downloadUrl: 'https://example.test/a.tar.gz',
+      checksum: integrity(Buffer.from('a')),
+      fetch: async () => ({
+        ok: true,
+        status: 200,
+        arrayBuffer: async () => Uint8Array.from(Buffer.from('a')).buffer
+      }),
+      extract: async (_archivePath, destination) => extractTo(destination)
+    });
+    assert.equal(first.ok, true, first.error);
+    const second = await installBundledRuntime({
+      globalStorageDirectory: root,
+      version: '0.2.3',
+      downloadUrl: 'https://example.test/b.tar.gz',
+      checksum: integrity(Buffer.from('b')),
+      fetch: async () => ({
+        ok: true,
+        status: 200,
+        arrayBuffer: async () => Uint8Array.from(Buffer.from('b')).buffer
+      }),
+      extract: async (_archivePath, destination) => {
+        await mkdir(path.join(destination, 'lib'), { recursive: true });
+        await writeFile(path.join(destination, 'lib', 'bin.js'), '');
+        await writeFile(
+          path.join(destination, 'package.json'),
+          JSON.stringify({ name: '@deepseek-ai/dsh', version: '0.2.3' })
+        );
+      }
+    });
+    assert.equal(second.ok, true, second.error);
+    const entries = await readdir(root);
+    assert.equal(entries.some((entry) => entry.includes('.old-')), false);
+    const meta = JSON.parse(await readFile(path.join(root, 'runtime', 'version.json'), 'utf8'));
+    assert.equal(meta.version, '0.2.3');
   } finally {
     await rm(root, { recursive: true, force: true });
   }

@@ -117,13 +117,13 @@ test('голое имя в dsh.executablePath ищется через PATH (де
   assert.equal(missing.status, 'missing');
 });
 
-test('#028: bundled-рантайм ищется раньше setting/PATH и проверяет версию', async () => {
+test('#028: bundled раньше неявного setting=dsh и проверяет версию', async () => {
   const bundled = '/storage/dsh-vscode/runtime/lib/bin.js';
   const result = await discoverRuntime({
     bundledPath: bundled,
-    executablePath: '/opt/dsh/bin/dsh',
+    executablePath: 'dsh',
     homeDirectory: HOME,
-    isFile: async (filePath) => filePath === bundled || filePath === '/opt/dsh/bin/dsh',
+    isFile: async (filePath) => filePath === bundled,
     which: async () => '/usr/local/bin/dsh',
     expectedVersion: '0.2.2-rc.1',
     probeVersion: async (command) => (command === bundled ? '0.2.2-rc.1' : '0.2.1')
@@ -132,6 +132,23 @@ test('#028: bundled-рантайм ищется раньше setting/PATH и п�
   assert.equal(result.command.source, 'bundled');
   assert.match(result.command.displayPath, /bundled/);
   assert.match(result.command.displayPath, /0\.2\.2-rc\.1/);
+});
+
+test('#028: явный dsh.executablePath приоритетнее bundled (закрепить путь)', async () => {
+  const bundled = '/storage/dsh-vscode/runtime/lib/bin.js';
+  const result = await discoverRuntime({
+    bundledPath: bundled,
+    executablePath: '/opt/dsh/bin/dsh',
+    homeDirectory: HOME,
+    isFile: async (filePath) => filePath === bundled || filePath === '/opt/dsh/bin/dsh',
+    which: async () => '/usr/local/bin/dsh',
+    expectedVersion: '0.2.2-rc.1',
+    probeVersion: async (command) =>
+      command === bundled ? '0.2.2-rc.1' : command === '/opt/dsh/bin/dsh' ? '0.2.2-rc.1' : '0.2.1'
+  });
+  assert.equal(result.status, 'found');
+  assert.equal(result.command.source, 'setting');
+  assert.equal(result.command.command, '/opt/dsh/bin/dsh');
 });
 
 test('#028: несовместимый bundled пропускается, берётся совместимый PATH', async () => {

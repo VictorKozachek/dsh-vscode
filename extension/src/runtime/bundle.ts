@@ -9,6 +9,8 @@
  */
 
 import { execFile } from 'node:child_process';
+import { createWriteStream } from 'node:fs';
+import { once } from 'node:events';
 import { createHash } from 'node:crypto';
 import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -30,7 +32,9 @@ export interface RuntimeBundlePorts {
   readonly fetch?: ((url: string, init: { signal: AbortSignal }) => Promise<{
     ok: boolean;
     status: number;
-    arrayBuffer(): Promise<ArrayBuffer>;
+    body?: AsyncIterable<Uint8Array> | ReadableStream<Uint8Array> | null | undefined;
+    headers?: { get(name: string): string | null } | undefined;
+    arrayBuffer?: (() => Promise<ArrayBuffer>) | undefined;
   }>) | undefined;
   /** Распаковка архива в пустой каталог. */
   readonly extract?: ((archivePath: string, destination: string) => Promise<void>) | undefined;
@@ -147,9 +151,15 @@ export async function installBundledRuntime(
 
   const timeoutMs = ports.timeoutMs ?? DEFAULT_DOWNLOAD_TIMEOUT_MS;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  timer.unref?.();
+  let idleTimer = setTimeout(() => controller.abort(), timeoutMs);
+  idleTimer.unref?.();
+  const resetIdle = (): void => {
+    clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => controller.abort(), timeoutMs);
+    idleTimer.unref?.();
+  };
   const staging = `${runtimeDir}.staging-${String(process.pid)}-${String(Date.now())}`;
+  const archive = path.join(staging, 'runtime.tar.gz');
   try {
     await mkdir(ports.globalStorageDirectory, { recursive: true });
     await rm(staging, { recursive: true, force: true });
@@ -160,13 +170,56 @@ export async function installBundledRuntime(
     if (!response.ok) {
       throw new Error(`HTTP ${String(response.status)} при скачивании рантайма`);
     }
-    const buffer = Buffer.from(await response.arrayBuffer());
-    ports.onProgress?.(`проверка SHA-512 (${String(buffer.byteLength)} байт)`);
-    if (!verifyChecksum(buffer, ports.checksum)) {
+    const hash = createHash('sha512');
+    let received = 0;
+    const total = Number(response.headers?.get('content-length') ?? 0);
+    const body = response.body;
+    const streamed =
+      body !== undefined &&
+      body !== null &&
+      typeof (body as AsyncIterable<Uint8Array>)[Symbol.asyncIterator] === 'function';
+    if (streamed) {
+      const output = createWriteStream(archive, { flags: 'w' });
+      try {
+        let lastReport = 0;
+        for await (const chunk of body as AsyncIterable<Uint8Array>) {
+          const buffer = Buffer.from(chunk);
+          received += buffer.length;
+          hash.update(buffer);
+          resetIdle();
+          if (!output.write(buffer)) {
+            await once(output, 'drain');
+          }
+          if (received - lastReport >= 10 * 1024 * 1024) {
+            lastReport = received;
+            ports.onProgress?.(
+              total > 0
+                ? `скачано ${String(received)} из ${String(total)} байт`
+                : `скачано ${String(received)} байт`
+            );
+          }
+        }
+        await new Promise<void>((resolve, reject) => {
+          output.end((error?: Error | null) => (error === null || error === undefined ? resolve() : reject(error)));
+        });
+      } finally {
+        output.destroy();
+      }
+    } else {
+      if (response.arrayBuffer === undefined) {
+        throw new Error('сервер не отдал тело архива');
+      }
+      const buffer = Buffer.from(await response.arrayBuffer());
+      received = buffer.length;
+      hash.update(buffer);
+      await writeFile(archive, buffer);
+    }
+    resetIdle();
+    const checksum = `sha512-${hash.digest('base64')}`;
+    ports.onProgress?.(`проверка SHA-512 (${String(received)} байт)`);
+    if (checksum !== ports.checksum.trim()) {
       throw new Error('контрольная сумма рантайма не совпала — архив повреждён или подменён');
     }
-    const archive = path.join(staging, 'runtime.tar.gz');
-    await writeFile(archive, buffer);
     ports.onProgress?.('распаковка рантайма');
     await (ports.extract ?? extractTarGz)(archive, staging);
     const manifestRaw = await (ports.readFile ?? ((filePath: string) => readFile(filePath, 'utf8')))(
@@ -187,8 +240,27 @@ export async function installBundledRuntime(
       path.join(staging, 'version.json'),
       JSON.stringify({ version, checksum: ports.checksum, installedAt: new Date().toISOString() })
     );
-    await rm(runtimeDir, { recursive: true, force: true });
-    await rename(staging, runtimeDir);
+    // Атомарная подмена: старый рантайм уводим в backup, при сбое rename
+    // возвращаем его на место; удаляем backup только после успеха.
+    const backup = `${runtimeDir}.old-${String(process.pid)}-${String(Date.now())}`;
+    let movedOld = false;
+    try {
+      await rename(runtimeDir, backup);
+      movedOld = true;
+    } catch {
+      // рантайма ещё не было
+    }
+    try {
+      await rename(staging, runtimeDir);
+    } catch (error) {
+      if (movedOld) {
+        await rename(backup, runtimeDir).catch(() => undefined);
+      }
+      throw error;
+    }
+    if (movedOld) {
+      await rm(backup, { recursive: true, force: true });
+    }
     ports.onProgress?.(`рантайм ${version} установлен: ${runtimeDir}`);
     return { ok: true, version, runtimeDir, command };
   } catch (error) {
@@ -201,6 +273,6 @@ export async function installBundledRuntime(
       error: error instanceof Error ? error.message : String(error)
     };
   } finally {
-    clearTimeout(timer);
+    clearTimeout(idleTimer);
   }
 }

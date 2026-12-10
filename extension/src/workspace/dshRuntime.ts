@@ -8,10 +8,14 @@ import path from 'node:path';
 
 import {
   AcpRuntime,
+  detectDshVersion,
   type AcpRuntimeOptions,
   type RuntimeProgress,
   type RuntimeState
 } from '../runtime/acpRuntime';
+import { PINNED_DSH_VERSION } from '../runtime/bundle';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { ContextLoader } from '../context/contextLoader';
 import { ApprovalBroker } from '../approvals/approvalBroker';
 import { createNodePathProbe } from '../approvals/pathProbe';
@@ -83,6 +87,29 @@ export interface DshWorkspaceRuntimeOptions {
 }
 
 /** Рантайм воркспейса с компонентами для UI. */
+/** Версия кандидата: package.json рядом с бинарём, иначе `--version`. */
+async function probeRuntimeVersion(command: string): Promise<string | undefined> {
+  const fromPackage = await detectDshVersion(command);
+  if (fromPackage !== undefined) {
+    return fromPackage;
+  }
+  const script = /\.(?:[cm]?js)$/i.test(command);
+  // Версию JS-скрипта без package.json не узнаём запуском: это может быть
+  // ACP-сервер (fixture/обёртка), который ждёт initialize и висит до таймаута.
+  if (script) {
+    return undefined;
+  }
+  try {
+    const { stdout } = await promisify(execFile)(command, ['--version'], {
+      timeout: 2000,
+      env: process.env
+    });
+    return /\d+\.\d+\.\d+(?:-[\w.]+)?/.exec(stdout)?.[0];
+  } catch {
+    return undefined;
+  }
+}
+
 export class DshWorkspaceRuntime implements WorkspaceRuntime {
   readonly workspaceId: string;
   readonly workspacePath: string;
@@ -148,6 +175,11 @@ export class DshWorkspaceRuntime implements WorkspaceRuntime {
       ...(options.executablePath === undefined || options.executablePath === ''
         ? {}
         : { executablePath: options.executablePath }),
+      ...(options.bundledRuntimePath === undefined
+        ? {}
+        : { bundledPath: options.bundledRuntimePath }),
+      expectedVersion: PINNED_DSH_VERSION,
+      probeVersion: probeRuntimeVersion,
       ...(options.profile === undefined ? {} : { profile: options.profile }),
       homeDirectory:
         options.homeDirectory ??
