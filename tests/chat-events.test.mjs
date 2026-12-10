@@ -327,3 +327,14 @@ test('ChatController: отмена во время turn.start гасит уже 
   assert.ok(posts.some((message) => message.type === 'chatCancelled'));
   controller.dispose();
 });
+
+test('#034: appendExternalMessage показывает live-сообщение только активной сессии', () => {
+  const { controller, posts } = createController({ sessionId: 'session-5' });
+  assert.equal(controller.appendExternalMessage('5', 'user', 'из приложения'), true);
+  assert.deepEqual(posts.at(-1), {
+    type: 'message',
+    message: { id: 'external-1', role: 'user', text: 'из приложения' }
+  });
+  assert.equal(controller.appendExternalMessage('other', 'assistant', 'чужое'), false);
+  assert.equal(controller.appendExternalMessage('5', 'assistant', ''), false);
+});

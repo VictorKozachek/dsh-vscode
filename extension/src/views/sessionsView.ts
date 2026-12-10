@@ -50,6 +50,7 @@ const HISTORY_SCHEME = 'dsh-session-history';
 const historyTexts = new Map<string, string>();
 let historyEmitter: vscode.EventEmitter<vscode.Uri> | undefined;
 
+
 class SessionHistoryProvider implements vscode.TextDocumentContentProvider {
   readonly onDidChange = (listener: (uri: vscode.Uri) => void): vscode.Disposable => {
     historyEmitter ??= new vscode.EventEmitter<vscode.Uri>();
@@ -60,12 +61,23 @@ class SessionHistoryProvider implements vscode.TextDocumentContentProvider {
   }
 }
 
+/** Обновить текст уже открытого read-only транскрипта (#034). */
+export function updateSessionHistory(sessionId: string, text: string): void {
+  const id = sessionId.replace(/^session-/, '');
+  if (!historyTexts.has(id)) {
+    return;
+  }
+  historyTexts.set(id, text);
+  historyEmitter?.fire(vscode.Uri.parse(`${HISTORY_SCHEME}:/${id}`));
+}
+
 /** Открыть историю сессии как read-only virtual document. */
 export async function openSessionHistory(sessionId: string, text: string): Promise<void> {
-  historyTexts.set(sessionId, text);
-  historyEmitter?.fire(vscode.Uri.parse(`${HISTORY_SCHEME}:/${sessionId}`));
+  const id = sessionId.replace(/^session-/, '');
+  historyTexts.set(id, text);
+  historyEmitter?.fire(vscode.Uri.parse(`${HISTORY_SCHEME}:/${id}`));
   const document = await vscode.workspace.openTextDocument(
-    vscode.Uri.parse(`${HISTORY_SCHEME}:/${sessionId}`)
+    vscode.Uri.parse(`${HISTORY_SCHEME}:/${id}`)
   );
   await vscode.window.showTextDocument(document, { preview: false });
 }
