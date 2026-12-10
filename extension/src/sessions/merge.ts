@@ -38,6 +38,8 @@ export function mergeSessionSources(
     merged.set(id, {
       ...candidate,
       ...existing,
+      // lock — из хранилища: ACP-запись о нём не знает, но запись запрещена.
+      ...(candidate.locked === true ? { locked: true } : {}),
       ...(existing.model === undefined && candidate.model !== undefined
         ? { model: candidate.model }
         : {}),

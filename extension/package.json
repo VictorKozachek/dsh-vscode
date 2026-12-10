@@ -192,6 +192,11 @@
         "command": "dsh.showBoard",
         "title": "Показать доску",
         "category": "DSH"
+      },
+      {
+        "command": "dsh.sync.diagnostics",
+        "title": "Sync Diagnostics",
+        "category": "DSH"
       }
     ],
     "configuration": {

@@ -113,7 +113,11 @@ function createFakeVscode({ settings = {} } = {}) {
             this.disposed = true;
           }
         };
-        state.statusBar = item;
+        if (id === 'dsh.status') {
+          state.statusBar = item;
+        } else if (id === 'dsh.sync') {
+          state.syncStatusBar = item;
+        }
         return item;
       },
       createOutputChannel(name) {
@@ -415,9 +419,18 @@ test('активация: статус-бар показывает имя отк
   const context = { subscriptions: [] };
 
   extension.activate(context);
+  for (let attempt = 0; attempt < 50 && state.syncStatusBar.text === ''; attempt += 1) {
+    await tick();
+  }
 
   assert.equal(state.statusBar.text, 'DSH · demo-project · idle');
   assert.equal(state.statusBar.visible, true);
+  assert.match(
+    state.syncStatusBar.text,
+    /^DSH · (synced with app|standalone|offline|locked · read-only)$/
+  );
+  assert.equal(state.syncStatusBar.command, 'dsh.sync.diagnostics');
+  assert.equal(state.syncStatusBar.visible, true);
 
   state.workspaceFolders = [{ name: 'other-project', index: 0 }];
   for (const listener of state.changeListeners) {
@@ -463,7 +476,8 @@ test('активация: все команды каркаса зарегист�
     'dsh.showBoard',
     'dsh.showContextInspector',
     'dsh.stopAgent',
-    'dsh.switchWorkspace'
+    'dsh.switchWorkspace',
+    'dsh.sync.diagnostics'
   ]);
 
   await state.commands.get('dsh.newSession')();

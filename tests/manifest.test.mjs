@@ -29,6 +29,8 @@ const expectedCommands = {
  */
 const extraCommands = {
   'dsh.pruneWorkspaces': 'DSH: Prune Workspaces',
+  // #030: диагностика синхронизации воркспейса.
+  'dsh.sync.diagnostics': 'DSH: Sync Diagnostics',
   // #022: панель Sessions и её действия.
   'dsh.sessions.create': 'DSH: Create Session',
   'dsh.sessions.refresh': 'DSH: Refresh Sessions',

@@ -38,6 +38,8 @@ export interface SessionsViewOptions {
   readonly openTranscript?: ((sessionId: string) => Promise<void>) | undefined;
   /** Выбор сессии в списке — хук для большого чата (#032). */
   readonly onSessionSelected?: ((sessionId: string) => void) | undefined;
+  /** Состояние синхронизации воркспейса (#030) для заголовка панели. */
+  readonly getSyncState?: (() => string | undefined) | undefined;
 }
 
 const HISTORY_SCHEME = 'dsh-session-history';
@@ -168,12 +170,13 @@ export function notifySessionsManagerChanged(): void {
 export function registerSessionsView(
   context: vscode.ExtensionContext,
   options: SessionsViewOptions
-): vscode.Disposable {
+): vscode.Disposable & { setSyncState?: ((state: string) => void) | undefined } {
   const provider = new SessionsTreeProvider();
   const treeView = vscode.window.createTreeView(SESSIONS_VIEW_ID, {
     treeDataProvider: provider,
     showCollapseAll: false
   });
+  treeView.description = options.getSyncState?.() ?? '';
 
   context.subscriptions.push(
     vscode.workspace.registerTextDocumentContentProvider(
@@ -296,6 +299,9 @@ export function registerSessionsView(
   });
 
   return {
+    setSyncState(state: string): void {
+      treeView.description = state;
+    },
     dispose(): void {
       visibility?.dispose();
       notifyManagerChanged = undefined;
