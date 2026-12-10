@@ -49,6 +49,12 @@ import { createDispatcherLoop } from './kanban/dispatcherLoop';
 import type { KanbanCard } from './views/kanban';
 import { isKanbanBoardAvailable } from './views/kanbanAvailability';
 import type { BoardDataDto } from './views/chatHtml';
+import {
+  focusDsh,
+  moveDshToRight,
+  showLayoutHint,
+  type LayoutPorts
+} from './views/layout';
 import { createVscodeTerminalSession } from './terminal/vscodeTerminal';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -81,6 +87,7 @@ export const COMMAND_IDS = {
   resumeLastSession: 'dsh.resumeLastSession',
   openSettings: 'dsh.openSettings',
   choosePrimaryWorkspace: 'dsh.choosePrimaryWorkspace',
+  openRight: 'dsh.openRight',
   openChat: 'dsh.openChat',
   openBoard: 'dsh.kanban.openBoard',
   showBoard: 'dsh.showBoard'
@@ -99,6 +106,7 @@ const COMMAND_TITLES: Readonly<Record<CommandId, string>> = {
   [COMMAND_IDS.resumeLastSession]: 'DSH: Resume Last Session',
   [COMMAND_IDS.openSettings]: 'DSH: Open Settings',
   [COMMAND_IDS.choosePrimaryWorkspace]: 'DSH: Choose Primary Workspace',
+  [COMMAND_IDS.openRight]: 'DSH: Открыть справа',
   [COMMAND_IDS.openChat]: 'DSH: Open Chat',
   [COMMAND_IDS.openBoard]: 'DSH: Открыть Kanban-доску',
   [COMMAND_IDS.showBoard]: 'DSH: Показать доску'
@@ -604,6 +612,12 @@ export function activate(context: vscode.ExtensionContext): void {
   );
   context.subscriptions.push({ dispose: stopSessionStoreWatch });
 
+  void showLayoutHint(layoutPorts(), {
+    get: (key) => context.globalState?.get<boolean>(key),
+    set: async (key, value) => {
+      await context.globalState?.update(key, value);
+    }
+  });
   context.subscriptions.push(
     vscode.workspace.onDidChangeWorkspaceFolders(() => {
       // До перерезолва показываем имя из новых папок, не старое.
@@ -830,6 +844,16 @@ function maybeWarnRemoteRuntime(): void {
   }
 }
 
+function layoutPorts(): LayoutPorts {
+  return {
+    executeCommand: (command, ...args) =>
+      vscode.commands.executeCommand(command, ...args) as Promise<unknown>,
+    showInformationMessage: (message, ...actions) =>
+      vscode.window.showInformationMessage(message, ...actions),
+    log: (line) => outputChannel?.appendLine(line)
+  };
+}
+
 let lastBoardData: BoardDataDto | undefined;
 
 async function kanbanRepoRoot(): Promise<string> {
@@ -1049,11 +1073,7 @@ async function buildKanbanBoardData(): Promise<BoardDataDto> {
   const grouped = groupKanbanCards(loaded.flatMap((column) => column.cards));
   const columns = KANBAN_COLUMNS.map((status) => {
     const match = grouped.find((column) => column.status === status);
-    return {
-      status,
-      label: match?.label ?? status,
-      cards: match?.cards ?? []
-    };
+    return { status, label: match?.label ?? status, cards: match?.cards ?? [] };
   });
   const profile = vscode.workspace.getConfiguration('dsh').get<string>('profile') ?? 'acp';
   const plugin = await detectKanbanPlugin({
@@ -1104,6 +1124,11 @@ async function hasKanbanBoard(): Promise<boolean> {
 }
 
 async function runCommand(command: CommandId): Promise<void> {
+  if (command === COMMAND_IDS.openRight) {
+    await focusDsh(layoutPorts());
+    await moveDshToRight(layoutPorts());
+    return;
+  }
   if (command === COMMAND_IDS.openChat) {
     await chatEditor?.open(vscode.ViewColumn.Beside);
     return;
@@ -1130,8 +1155,6 @@ async function runCommand(command: CommandId): Promise<void> {
       return;
     }
     boardVisible = true;
-    // Сначала фокус/resolve webview, затем boardOpen (provider ставит в очередь
-    // сообщения, пришедшие до resolve).
     await vscode.commands.executeCommand(`${ChatViewProvider.viewType}.focus`);
     await kanbanProvider?.refresh();
     await postKanbanBoard();
