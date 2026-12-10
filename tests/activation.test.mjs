@@ -481,6 +481,7 @@ test('активация: все команды каркаса зарегист�
     'dsh.revertLastEdit',
     'dsh.sessions.create',
     'dsh.sessions.delete',
+    'dsh.sessions.openInApp',
     'dsh.sessions.openPanel',
     'dsh.sessions.openTranscript',
     'dsh.sessions.refresh',

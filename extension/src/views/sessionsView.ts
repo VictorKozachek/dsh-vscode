@@ -14,6 +14,7 @@ import { SessionsController } from './sessionsController';
 import { SessionManagerSource } from './sessionsSource';
 import type { DshSessionSummary } from '@dsh-vscode/protocol';
 import { buildSessionsNodes, type SessionsNode } from './sessionsNodes';
+import { appCandidates } from '../workspace/sync';
 import {
   sessionsFilterFromSetting,
   type SessionsFilter,
@@ -32,7 +33,8 @@ export const SESSIONS_COMMANDS = {
   remove: 'dsh.sessions.delete',
   openTranscript: 'dsh.sessions.openTranscript',
   search: 'dsh.sessions.search',
-  toggleRoles: 'dsh.sessions.toggleRoles'
+  toggleRoles: 'dsh.sessions.toggleRoles',
+  openInApp: 'dsh.sessions.openInApp'
 } as const;
 
 export interface SessionsViewOptions {
@@ -303,6 +305,33 @@ export function registerSessionsView(
       if (!ok) {
         await notify('DSH: транскрипт сессии недоступен.');
       }
+    }),
+    vscode.commands.registerCommand(SESSIONS_COMMANDS.openInApp, async () => {
+      // Занятая сессия: запись запрещена, но её можно открыть в приложении DSH.
+      let appPath: string | undefined;
+      for (const candidate of appCandidates({
+        platform: process.platform,
+        ...(process.env['LOCALAPPDATA'] === undefined
+          ? {}
+          : { localAppData: process.env['LOCALAPPDATA'] })
+      })) {
+        try {
+          await vscode.workspace.fs.stat(vscode.Uri.file(candidate));
+          appPath = candidate;
+          break;
+        } catch {
+          // кандидата нет
+        }
+      }
+      if (appPath === undefined) {
+        await notify('DSH: приложение не найдено — установите его или укажите путь в настройках.');
+        return;
+      }
+      if (typeof vscode.env?.openExternal !== 'function') {
+        await notify(`DSH: откройте сессию в приложении: ${appPath}`);
+        return;
+      }
+      await vscode.env.openExternal(vscode.Uri.file(appPath));
     }),
     vscode.commands.registerCommand(SESSIONS_COMMANDS.search, async () => {
       const query = await vscode.window.showInputBox({
