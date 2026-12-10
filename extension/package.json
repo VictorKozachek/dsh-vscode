@@ -211,6 +211,11 @@
         "category": "DSH"
       },
       {
+        "command": "dsh.setupRuntime",
+        "title": "Setup Runtime",
+        "category": "DSH"
+      },
+      {
         "command": "dsh.installRuntime",
         "title": "Install Runtime",
         "category": "DSH"
