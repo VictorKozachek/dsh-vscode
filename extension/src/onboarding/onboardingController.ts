@@ -23,6 +23,8 @@ export interface OnboardingPorts {
   readonly installRuntime: () => Promise<string>;
   /** Сохранить `dsh.executablePath`. */
   readonly saveExecutablePath: (value: string) => Promise<void>;
+  /** Перезапустить ACP-мост с новым выбором (без reload окна). */
+  readonly restartRuntime?: (() => Promise<void> | void) | undefined;
   readonly openDocs: () => Promise<void>;
   readonly log: (line: string) => void;
 }
@@ -62,6 +64,17 @@ export class OnboardingController {
     return this.ensure();
   }
 
+  async #finish(state: OnboardingState): Promise<OnboardingState> {
+    try {
+      await this.#ports.restartRuntime?.();
+    } catch (error) {
+      this.#ports.log(
+        `онбординг: не удалось перезапустить рантайм — ${error instanceof Error ? error.message : String(error)}`
+      );
+    }
+    return state;
+  }
+
   async #onboard(initial: OnboardingState): Promise<OnboardingState> {
     let state = initial;
     for (let attempt = 0; attempt < 3; attempt += 1) {
@@ -75,7 +88,7 @@ export class OnboardingController {
             state = await this.#ports.detect();
             this.#state = state;
             if (!needsOnboarding(state)) {
-              return state;
+              return await this.#finish(state);
             }
           } catch (error) {
             this.#ports.ui.showError(
@@ -91,7 +104,7 @@ export class OnboardingController {
             state = await this.#ports.detect();
             this.#state = state;
             if (!needsOnboarding(state)) {
-              return state;
+              return await this.#finish(state);
             }
           }
           break;
@@ -104,7 +117,7 @@ export class OnboardingController {
           state = await this.#ports.detect();
           this.#state = state;
           if (!needsOnboarding(state)) {
-            return state;
+            return await this.#finish(state);
           }
           break;
         }

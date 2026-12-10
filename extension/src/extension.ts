@@ -1453,6 +1453,11 @@ function setupOnboarding(): OnboardingController {
         .getConfiguration('dsh')
         .update('executablePath', value, vscode.ConfigurationTarget.Global);
     },
+    restartRuntime: async () => {
+      // Выбор применён без reload: перезапускаем ACP-мост и статус-бар.
+      await workspaceLifecycle?.retry();
+      updateStatusBar();
+    },
     openDocs: async () => {
       const readme = vscode.Uri.parse('https://github.com/deepseek-ai/deepseek-harness#readme');
       if (typeof vscode.env?.openExternal === 'function') {
@@ -1488,6 +1493,12 @@ async function runOnboarding(): Promise<void> {
       outputChannel?.appendLine(
         `онбординг: выбран ${state.runtime.source}: ${state.runtime.command} (версия ${version ?? '?'})`
       );
+      // `DSH: Setup Runtime`: рантайм появился, пока мост был failed.
+      if (dshRuntime?.state === 'failed') {
+        await workspaceLifecycle?.retry();
+        updateStatusBar();
+        outputChannel?.appendLine('онбординг: ACP-мост перезапущен с новым рантаймом');
+      }
     }
     await maybeSuggestAppWorkspace(state);
   } catch (error) {

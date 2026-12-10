@@ -99,6 +99,7 @@ function harness({ detect, actions: initialActions = [], install, savePath, pick
   const actions = [...initialActions];
   const logs = [];
   let settings = null;
+  let restarts = 0;
   const controller = new OnboardingController({
     detect,
     ui: {
@@ -117,12 +118,15 @@ function harness({ detect, actions: initialActions = [], install, savePath, pick
       settings = value;
       savePath?.(value);
     },
+    restartRuntime: async () => {
+      restarts += 1;
+    },
     openDocs: async () => {
       logs.push('docs');
     },
     log: (line) => logs.push(line)
   });
-  return { controller, actions, logs, getSettings: () => settings };
+  return { controller, actions, logs, getSettings: () => settings, getRestarts: () => restarts };
 }
 
 test('missing: показ онбординга, установка и повторный успешный детект', async () => {
@@ -147,7 +151,7 @@ test('missing: показ онбординга, установка и повто
       diagnostics: ['нет рантайма']
     };
   };
-  const { controller, logs } = harness({
+  const { controller, logs, getRestarts } = harness({
     detect,
     actions: ['install'],
     install: () => {
@@ -160,6 +164,7 @@ test('missing: показ онбординга, установка и повто
   assert.equal(controller.state.scenario, 'bundled');
   assert.equal(logs.some((line) => line.startsWith('progress:')), true);
   assert.equal(logs.some((line) => line.startsWith('info:')), true);
+  assert.equal(getRestarts(), 1, 'после установки ACP-мост перезапускается');
 });
 
 test('«Указать путь» сохраняет настройку и прекращает онбординг', async () => {
@@ -184,7 +189,7 @@ test('«Указать путь» сохраняет настройку и пр�
       diagnostics: []
     };
   };
-  const { controller, getSettings } = harness({
+  const { controller, getSettings, getRestarts } = harness({
     detect,
     actions: ['path'],
     savePath: () => {
@@ -194,6 +199,7 @@ test('«Указать путь» сохраняет настройку и пр�
   const result = await controller.ensure();
   assert.equal(getSettings(), '/picked/dsh');
   assert.equal(result.scenario, 'cli');
+  assert.equal(getRestarts(), 1, 'после указания пути ACP-мост перезапускается');
 });
 
 test('rerun пересматривает окружение', async () => {
@@ -209,11 +215,12 @@ test('rerun пересматривает окружение', async () => {
       diagnostics: []
     };
   };
-  const { controller } = harness({ detect });
+  const { controller, getRestarts } = harness({ detect });
   await controller.ensure();
   assert.equal(calls, 1);
   await controller.rerun();
   assert.equal(calls, 2);
+  assert.equal(getRestarts(), 0, 'уже рабочий рантайм не перезапускается зря');
 });
 
 test('дефолтный dsh.executablePath=dsh не блокирует bundled', async () => {
