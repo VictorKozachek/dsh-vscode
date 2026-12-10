@@ -43,6 +43,28 @@ export interface SessionsViewOptions {
 const HISTORY_SCHEME = 'dsh-session-history';
 const historyTexts = new Map<string, string>();
 let historyEmitter: vscode.EventEmitter<vscode.Uri> | undefined;
+let historyRefresher: ((sessionId: string) => Promise<string | null>) | undefined;
+
+/** Источник свежего текста для открытых read-only транскриптов (#034). */
+export function setSessionHistoryRefresher(
+  refresher: ((sessionId: string) => Promise<string | null>) | undefined
+): void {
+  historyRefresher = refresher;
+}
+
+/** Перечитать открытые транскрипты (live sync после записи приложения). */
+export async function refreshOpenSessionHistory(): Promise<void> {
+  if (historyRefresher === undefined || historyEmitter === undefined) {
+    return;
+  }
+  for (const sessionId of historyTexts.keys()) {
+    const text = await historyRefresher(sessionId).catch(() => null);
+    if (text !== null && text !== historyTexts.get(sessionId)) {
+      historyTexts.set(sessionId, text);
+      historyEmitter.fire(vscode.Uri.parse(`${HISTORY_SCHEME}:/${sessionId}`));
+    }
+  }
+}
 
 class SessionHistoryProvider implements vscode.TextDocumentContentProvider {
   readonly onDidChange = (listener: (uri: vscode.Uri) => void): vscode.Disposable => {

@@ -8,7 +8,9 @@ import {
   notifySessionsManagerChanged,
   notifyStoredSessionsChanged,
   openSessionHistory,
-  registerSessionsView
+  refreshOpenSessionHistory,
+  registerSessionsView,
+  setSessionHistoryRefresher
 } from './views/sessionsView';
 import { SessionStore } from './sessions/store';
 import type { ChatPanelStateDto } from './views/chatHtml';
@@ -602,10 +604,25 @@ export function activate(context: vscode.ExtensionContext): void {
     })
   );
 
+  setSessionHistoryRefresher(async (sessionId) => {
+    const workspacePath = vscode.workspace.workspaceFolders?.[0]?.uri?.fsPath;
+    if (workspacePath === undefined) {
+      return null;
+    }
+    const transcript = await sessionStore.transcript(workspacePath, sessionId);
+    if (transcript === null) {
+      return null;
+    }
+    return transcript.messages
+      .map((message) => `${message.role === 'user' ? 'Пользователь' : 'Ассистент'}: ${message.text}`)
+      .join('\n\n');
+  });
+
   void refreshWorkspaceIdentity();
   const stopSessionStoreWatch = sessionStore.watch(
     () => {
       notifyStoredSessionsChanged();
+      void refreshOpenSessionHistory();
     },
     300,
     vscode.workspace.workspaceFolders?.[0]?.uri?.fsPath

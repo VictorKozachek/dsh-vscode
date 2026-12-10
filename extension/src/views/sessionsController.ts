@@ -8,6 +8,7 @@
 import type { DshSessionSummary } from '@dsh-vscode/protocol';
 
 import type { SessionSnapshot } from '../sessions/sessionManager';
+import { writeDecision } from '../sync/liveLog';
 import {
   buildSessionsView,
   SessionRefreshLoop,
@@ -167,13 +168,12 @@ export class SessionsController {
       (session) => session.id.replace(/^session-/, '') === sessionId.replace(/^session-/, '')
     );
     // Сессия занята приложением DSH: не пишем/resume, только read-only история.
-    if (summary?.locked === true && this.#source.openTranscript !== undefined) {
+    const write = writeDecision(summary?.locked === true);
+    if (!write.canWrite && this.#source.openTranscript !== undefined) {
       try {
         await this.#source.openTranscript(sessionId);
       } catch {
-        this.#fail(
-          'Сессия занята приложением DSH — закройте её в DSH, чтобы продолжить здесь (доступна только read-only история).'
-        );
+        this.#fail(write.message ?? 'Сессия занята приложением DSH.');
       }
       return;
     }
