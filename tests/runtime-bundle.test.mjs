@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promis
 import { register } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
+import { Writable } from 'node:stream';
 import test from 'node:test';
 
 register('./helpers/ts-loader.mjs', import.meta.url);
@@ -227,6 +228,42 @@ test('#028: обновление версии заменяет рантайм ч
     assert.equal(entries.some((entry) => entry.includes('.old-')), false);
     const meta = JSON.parse(await readFile(path.join(root, 'runtime', 'version.json'), 'utf8'));
     assert.equal(meta.version, '0.2.3');
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+
+test('#028: ошибка записи на диск возвращает ok:false и убирает staging', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'dsh-runtime-writefail-'));
+  const buffer = archive();
+  try {
+    const result = await installBundledRuntime({
+      globalStorageDirectory: root,
+      downloadUrl: 'https://example.test/dsh-runtime.tar.gz',
+      checksum: integrity(buffer),
+      fetch: async () => ({
+        ok: true,
+        status: 200,
+        body: (async function* () {
+          yield buffer;
+        })()
+      }),
+      createWriteStream: () =>
+        new Writable({
+          write(_chunk, _encoding, callback) {
+            callback(new Error('ENOSPC: no space left on device'));
+          }
+        }),
+      extract: async () => {
+        throw new Error('extract не должен вызываться при ошибке записи');
+      }
+    });
+    assert.equal(result.ok, false);
+    assert.match(result.error ?? '', /ENOSPC/);
+    const entries = await readdir(root);
+    assert.equal(entries.some((entry) => entry.includes('staging')), false);
+    await assert.rejects(readFile(path.join(root, 'runtime', 'lib', 'bin.js')));
   } finally {
     await rm(root, { recursive: true, force: true });
   }

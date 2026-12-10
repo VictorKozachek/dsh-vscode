@@ -10,7 +10,8 @@
 
 import { execFile } from 'node:child_process';
 import { createWriteStream } from 'node:fs';
-import { once } from 'node:events';
+import { Transform, type Writable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { createHash } from 'node:crypto';
 import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -38,6 +39,8 @@ export interface RuntimeBundlePorts {
   }>) | undefined;
   /** Распаковка архива в пустой каталог. */
   readonly extract?: ((archivePath: string, destination: string) => Promise<void>) | undefined;
+  /** Подмена write-stream (тесты ошибок записи). */
+  readonly createWriteStream?: ((filePath: string) => Writable) | undefined;
   readonly onProgress?: ((message: string) => void) | undefined;
   readonly readFile?: ((filePath: string) => Promise<string>) | undefined;
 }
@@ -179,17 +182,14 @@ export async function installBundledRuntime(
       body !== null &&
       typeof (body as AsyncIterable<Uint8Array>)[Symbol.asyncIterator] === 'function';
     if (streamed) {
-      const output = createWriteStream(archive, { flags: 'w' });
-      try {
-        let lastReport = 0;
-        for await (const chunk of body as AsyncIterable<Uint8Array>) {
+      const output = (ports.createWriteStream ?? ((filePath: string) => createWriteStream(filePath, { flags: 'w' })))(archive);
+      let lastReport = 0;
+      const hasher = new Transform({
+        transform(chunk: Buffer, _encoding, callback) {
           const buffer = Buffer.from(chunk);
           received += buffer.length;
           hash.update(buffer);
           resetIdle();
-          if (!output.write(buffer)) {
-            await once(output, 'drain');
-          }
           if (received - lastReport >= 10 * 1024 * 1024) {
             lastReport = received;
             ports.onProgress?.(
@@ -198,13 +198,12 @@ export async function installBundledRuntime(
                 : `скачано ${String(received)} байт`
             );
           }
+          callback(null, buffer);
         }
-        await new Promise<void>((resolve, reject) => {
-          output.end((error?: Error | null) => (error === null || error === undefined ? resolve() : reject(error)));
-        });
-      } finally {
-        output.destroy();
-      }
+      });
+      // pipeline уничтожает поток и отклоняет промис при ENOSPC/EACCES —
+      // необработанного 'error' нет, staging удалит внешний catch.
+      await pipeline(body as AsyncIterable<Uint8Array>, hasher, output);
     } else {
       if (response.arrayBuffer === undefined) {
         throw new Error('сервер не отдал тело архива');
