@@ -356,20 +356,21 @@ export class SessionStore {
   /** Путь v4-лога сессии (для live-tail); null — лог не найден. */
   async sessionFile(workspacePath: string, sessionId: string): Promise<string | null> {
     const directory = path.join(this.#root, encodeWorkspacePath(workspacePath));
-    const candidates = [
-      path.join(directory, `session-${sessionId}`, 'session.v4.jsonl.zstd'),
-      path.join(directory, sessionId, 'session.v4.jsonl.zstd')
-    ];
-    const filePath: string | null =
-      (await this.#stat(candidates[0] ?? '').then(
-        () => candidates[0] ?? null,
-        () => null
-      )) ??
-      (await this.#stat(candidates[1] ?? '').then(
-        () => candidates[1] ?? null,
-        () => null
-      ));
-    return filePath;
+    const primary = path.join(directory, `session-${sessionId}`, 'session.v4.jsonl.zstd');
+    const secondary = path.join(directory, sessionId, 'session.v4.jsonl.zstd');
+    if (await this.#stat(primary).then(
+      () => true,
+      () => false
+    )) {
+      return primary;
+    }
+    if (await this.#stat(secondary).then(
+      () => true,
+      () => false
+    )) {
+      return secondary;
+    }
+    return null;
   }
 
   /** История сессии (read-only); null — лог не найден/битый. */

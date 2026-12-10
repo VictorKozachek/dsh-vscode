@@ -176,10 +176,19 @@ let runtimeFailureShown = false;
  * До этого команды сессий честно сообщают, что мост не подключён.
  */
 let sessionManager: SessionManager | null = null;
+let sessionMirrorSubscription: { dispose(): void } | undefined;
 
 /** Подключить менеджер сессий (вызывает #011 после старта моста). */
 export function setSessionManager(manager: SessionManager | null): void {
   sessionManager = manager;
+  sessionMirrorSubscription?.dispose();
+  sessionMirrorSubscription = undefined;
+  if (manager !== null) {
+    // Переключение активной сессии: новый live-tailer для чат-зеркала.
+    sessionMirrorSubscription = manager.on('sessionChanged', () => {
+      void startLiveMirrorForActiveSession();
+    });
+  }
   // Панель Sessions подписывается на события только что появившегося менеджера.
   notifySessionsManagerChanged();
   // Панель чата могла восстановиться до менеджера — повторяем resume.
@@ -737,6 +746,8 @@ export async function deactivate(): Promise<void> {
   // Рантаймы закрывает lifecycle.disposeAsync (teardownAll).
   dshRuntime = undefined;
   liveMirrors.clear();
+  sessionMirrorSubscription?.dispose();
+  sessionMirrorSubscription = undefined;
   await workspaceLifecycle?.disposeAsync();
   workspaceLifecycle = undefined;
   statusBarItem?.dispose();
