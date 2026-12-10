@@ -47,8 +47,21 @@ export function buildSessionsNodes(state: SessionsViewState): readonly SessionsN
       ];
     case 'empty':
       return [];
-    default:
-      // Активная группа уже поднята наверх моделью (#022).
-      return state.groups.map((group) => ({ kind: 'group', group }));
+    default: {
+      const nodes: SessionsNode[] = state.groups.map((group) => ({ kind: 'group', group }));
+      // Подсказка-переключатель (#040): «Показать сессии ролей», «Ничего не
+      // найдено» и т.п. — чтобы фильтр не выглядел потерянными сессиями.
+      if (state.notice !== undefined) {
+        nodes.unshift({
+          kind: 'message',
+          label: state.notice.label,
+          themeIcon: state.notice.themeIcon,
+          ...(state.notice.command === undefined
+            ? {}
+            : { command: state.notice.command })
+        });
+      }
+      return nodes;
+    }
   }
 }

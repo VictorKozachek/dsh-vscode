@@ -38,6 +38,9 @@ const extraCommands = {
   'dsh.sessions.rename': 'DSH: Rename Session',
   'dsh.sessions.delete': 'DSH: Delete Session',
   'dsh.sessions.openTranscript': 'DSH: Open Transcript',
+  // #040: поиск и переключатель «сессии ролей».
+  'dsh.sessions.search': 'DSH: Поиск сессий',
+  'dsh.sessions.toggleRoles': 'DSH: Показать/Скрыть сессии ролей',
   // #012: выбор primary в multi-root.
   'dsh.choosePrimaryWorkspace': 'DSH: Choose Primary Workspace',
   'dsh.openChat': 'DSH: Open Chat',
@@ -84,6 +87,12 @@ const expectedSettings = {
   // Не из §9: источник установки плагина Kanban (#042).
   'dsh.kanban.pluginPath': { type: 'string', default: '' },
   'dsh.kanban.pluginPackage': { type: 'string', default: '' },
+  // Не из §9: фильтр панели Sessions (#040).
+  'dsh.sessions.filter': {
+    type: 'string',
+    default: 'mine',
+    values: ['mine', 'all', 'roles-only']
+  },
   // Не из §9: поведение большого чата (#032).
   'dsh.chat.editorOpen': {
     type: 'string',

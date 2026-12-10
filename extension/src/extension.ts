@@ -296,8 +296,12 @@ export function activate(context: vscode.ExtensionContext): void {
     getModels: async () => {
       const configuration = vscode.workspace.getConfiguration('dsh');
       const configured = configuration.get<string[]>('models');
+      // #041: рантайм отдаёт свой список моделей (ACP configOptions) — он
+      // главнее статичной настройки; дефолт остаётся первым и всегда валиден.
+      const runtimeModels = activeRuntime?.availableModels ?? [];
       const models = [
         configuration.get<string>('defaultModel') ?? 'deepseek-chat',
+        ...runtimeModels,
         ...(Array.isArray(configured) ? configured : [])
       ];
       return [...new Set(models.filter((model) => typeof model === 'string' && model !== ''))];
@@ -570,6 +574,7 @@ export function activate(context: vscode.ExtensionContext): void {
     createTerminalSession: createVscodeTerminalSession,
     collectDiagnostics: () => collectWorkspaceDiagnostics(),
     onStatus: (state) => updateStatusBar(state),
+    panelState: () => currentPanelState(),
     onRuntimeState: (state) => {
       updateStatusBarRuntime(state);
       maybeWarnRemoteRuntime();
@@ -670,9 +675,13 @@ function chatTabKey(): string {
 
 function currentPanelState(): Omit<ChatPanelStateDto, 'status'> {
   const configuration = vscode.workspace.getConfiguration('dsh');
+  const defaultModel = configuration.get<string>('defaultModel') ?? 'deepseek-chat';
+  // #041: шапка показывает модель активной сессии; дефолт настроек — только
+  // fallback, когда рантайм модель не сообщил (этот случай логирует #041).
+  const sessionModel = activeRuntime?.sessions.state.model ?? null;
   return {
     workspaceName: workspaceName(),
-    model: configuration.get<string>('defaultModel') ?? 'deepseek-chat',
+    model: sessionModel ?? defaultModel,
     sandboxMode: configuration.get<string>('sandboxMode') ?? 'workspace-write',
     locale: detectLocale()
   };

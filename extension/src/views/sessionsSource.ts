@@ -19,7 +19,8 @@ const OFFLINE_SNAPSHOT: SessionSnapshot = {
   title: null,
   status: 'offline',
   turnId: null,
-  updatedAt: new Date(0).toISOString()
+  updatedAt: new Date(0).toISOString(),
+  model: null
 };
 
 /** Источник панели поверх поздно подключаемого менеджера сессий. */

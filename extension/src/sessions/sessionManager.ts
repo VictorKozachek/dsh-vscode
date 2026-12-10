@@ -50,6 +50,10 @@ export interface DshBridgePort {
     event: E,
     listener: (payload: DshEventPayload<E>) => void
   ): SessionSubscription;
+  /** Модель сессии по данным рантайма (#041); `undefined` — рантайм не сообщил. */
+  sessionModel?(sessionId: string): string | undefined;
+  /** Доступные модели рантайма (#041): список из ACP configOptions. */
+  readonly availableModels?: readonly string[] | undefined;
 }
 
 /** Порт `vscode.Memento` (`ExtensionContext.workspaceState`). */
@@ -76,6 +80,8 @@ export interface SessionSnapshot {
   readonly status: SessionStatus;
   readonly turnId: string | null;
   readonly updatedAt: string;
+  /** Реальная модель активной сессии (#041); null — рантайм не сообщил. */
+  readonly model: string | null;
 }
 
 /** События менеджера наружу. */
@@ -119,6 +125,8 @@ export class SessionManager {
 
   #sessionId: string | null = null;
   #title: string | null = null;
+  /** Модель активной сессии, которую сообщил рантайм (#041). */
+  #model: string | null = null;
   #status: SessionStatus = 'idle';
   #turnId: string | null = null;
   #updatedAt: string;
@@ -165,8 +173,14 @@ export class SessionManager {
       title: this.#title,
       status: this.#status,
       turnId: this.#turnId,
-      updatedAt: this.#updatedAt
+      updatedAt: this.#updatedAt,
+      model: this.#model
     };
+  }
+
+  /** Модели рантайма для диалога New Session (#041); пусто — не сообщил. */
+  get availableModels(): readonly string[] {
+    return this.#bridge.availableModels ?? [];
   }
 
   /**
@@ -189,7 +203,11 @@ export class SessionManager {
         let resumeError: unknown;
         try {
           const resumed = await this.#bridge.request('session.resume', { sessionId: lastSessionId });
-          this.#applySession(resumed.session.id, resumed.session.title ?? null);
+          this.#applySession(
+            resumed.session.id,
+            resumed.session.title ?? null,
+            this.#bridge.sessionModel?.(resumed.session.id) ?? null
+          );
         } catch (error) {
           resumeError = error;
         }
@@ -252,7 +270,11 @@ export class SessionManager {
       await this.#ensureBridge();
       try {
         const resumed = await this.#bridge.request('session.resume', { sessionId });
-        this.#applySession(resumed.session.id, resumed.session.title ?? null);
+        this.#applySession(
+          resumed.session.id,
+          resumed.session.title ?? null,
+          this.#bridge.sessionModel?.(resumed.session.id) ?? null
+        );
         this.#status = 'active';
         await this.#persistSession();
         this.#touch();
@@ -406,7 +428,14 @@ export class SessionManager {
       });
     }
 
-    this.#applySession(created.sessionId, options.title ?? null);
+    this.#applySession(
+      created.sessionId,
+      options.title ?? null,
+      this.#bridge.sessionModel?.(created.sessionId) ??
+        (typeof options.model === 'string' && options.model.trim() !== ''
+          ? options.model.trim()
+          : null)
+    );
     this.#status = 'active';
     // Ошибка записи в реестр не делает созданную сессию недействительной.
     await this.#persistSession();
@@ -425,9 +454,10 @@ export class SessionManager {
     }
   }
 
-  #applySession(sessionId: string, title: string | null): void {
+  #applySession(sessionId: string, title: string | null, model: string | null): void {
     this.#sessionId = sessionId;
     this.#title = title;
+    this.#model = model;
     this.#turnId = null;
   }
 
