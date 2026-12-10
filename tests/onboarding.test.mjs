@@ -215,3 +215,31 @@ test('rerun пересматривает окружение', async () => {
   await controller.rerun();
   assert.equal(calls, 2);
 });
+
+test('дефолтный dsh.executablePath=dsh не блокирует bundled', async () => {
+  const bundled = `${HOME}/.dsh/runtime/bin/dsh`;
+  const state = await detectEnvironment(
+    ports({
+      settingPath: 'dsh',
+      bundledPath: bundled,
+      isFile: (file) => file === bundled,
+      which: () => null
+    })
+  );
+  assert.equal(state.scenario, 'bundled');
+  assert.equal(state.runtime.source, 'bundled');
+  assert.ok(state.diagnostics.some((line) => /дефолт/.test(line)));
+});
+
+test('явный несуществующий setting всё ещё запрещает fallback', async () => {
+  const state = await detectEnvironment(
+    ports({
+      settingPath: 'my-dsh',
+      which: () => null,
+      bundledPath: `${HOME}/.dsh/runtime/bin/dsh`,
+      isFile: (file) => file.endsWith('/runtime/bin/dsh')
+    })
+  );
+  assert.equal(state.scenario, 'missing');
+  assert.equal(state.runtime, null);
+});

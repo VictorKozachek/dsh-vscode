@@ -424,6 +424,12 @@ test('активация: все команды каркаса зарегист�
     args: ['dsh']
   });
 
+  await state.commands.get('dsh.setupRuntime')();
+  assert.ok(
+    state.messages.some((message) => /DSH: (выбран рантайм|рантайм не найден)/.test(message)),
+    `Setup Runtime пересматривает окружение: ${JSON.stringify(state.messages)}`
+  );
+
   assert.ok(state.output.some((line) => line.includes('demo-project')));
   assert.ok(context.subscriptions.length >= 10, 'подписки должны попадать в context.subscriptions');
 });

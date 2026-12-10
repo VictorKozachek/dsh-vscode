@@ -1,4 +1,4 @@
-import { readdir } from 'node:fs/promises';
+import { readFile, readdir, stat } from 'node:fs/promises';
 import path from 'node:path';
 
 import * as vscode from 'vscode';
@@ -16,6 +16,8 @@ import {
 } from './views/newSessionModel';
 import type { DiffController } from './diff/diffController';
 import { PRUNE_WORKSPACES_COMMAND, WorkspaceRegistry } from './workspace/registry';
+import { detectEnvironment } from './onboarding/detect';
+import { OnboardingController } from './onboarding/onboardingController';
 import {
   registerWorkspaceLifecycle,
   type WorkspaceLifecycleHandle
@@ -56,7 +58,8 @@ export const COMMAND_IDS = {
   reportDiagnostics: 'dsh.reportDiagnostics',
   resumeLastSession: 'dsh.resumeLastSession',
   openSettings: 'dsh.openSettings',
-  choosePrimaryWorkspace: 'dsh.choosePrimaryWorkspace'
+  choosePrimaryWorkspace: 'dsh.choosePrimaryWorkspace',
+  setupRuntime: 'dsh.setupRuntime'
 } as const;
 
 export type CommandId = (typeof COMMAND_IDS)[keyof typeof COMMAND_IDS];
@@ -71,7 +74,8 @@ const COMMAND_TITLES: Readonly<Record<CommandId, string>> = {
   [COMMAND_IDS.reportDiagnostics]: 'DSH: Report Diagnostics',
   [COMMAND_IDS.resumeLastSession]: 'DSH: Resume Last Session',
   [COMMAND_IDS.openSettings]: 'DSH: Open Settings',
-  [COMMAND_IDS.choosePrimaryWorkspace]: 'DSH: Choose Primary Workspace'
+  [COMMAND_IDS.choosePrimaryWorkspace]: 'DSH: Choose Primary Workspace',
+  [COMMAND_IDS.setupRuntime]: 'DSH: Setup Runtime'
 };
 
 let statusBarItem: vscode.StatusBarItem | undefined;
@@ -82,6 +86,9 @@ let activeWorkspace: ResolvedWorkspace | null = null;
 let activeRuntime: DshWorkspaceRuntime | undefined;
 let contextInspector: ContextInspectorProvider | undefined;
 let chatViewProvider: ChatViewProvider | undefined;
+const PINNED_DSH_VERSION = '0.2.2-rc.1';
+let globalStorageRuntimePath: string | undefined;
+let onboardingMemento: vscode.Memento | undefined;
 let kanbanProvider: KanbanProvider | undefined;
 
 /**
@@ -146,6 +153,8 @@ export function activate(context: vscode.ExtensionContext): void {
     `DSH for VS Code активирован: protocol ${PROTOCOL_VERSION}, workspace ${workspaceName()}`
   );
 
+  globalStorageRuntimePath = context.globalStorageUri?.fsPath;
+  onboardingMemento = context.globalState;
   statusBarItem = vscode.window.createStatusBarItem(
     'dsh.status',
     vscode.StatusBarAlignment.Left,
@@ -397,12 +406,14 @@ export function activate(context: vscode.ExtensionContext): void {
   );
 
   void refreshWorkspaceIdentity();
+  void runOnboarding();
   context.subscriptions.push(
     vscode.workspace.onDidChangeWorkspaceFolders(() => {
       // До перерезолва показываем имя из новых папок, не старое.
       activeWorkspace = null;
       updateStatusBar();
       void refreshWorkspaceIdentity();
+      void runOnboarding();
       log.appendLine(`воркспейс сменился: ${workspaceName()}`);
     })
   );
@@ -619,7 +630,222 @@ function maybeWarnRemoteRuntime(): void {
   }
 }
 
+function isExecutableFile(filePath: string): Promise<boolean> {
+  return stat(filePath)
+    .then((stats) => stats.isFile())
+    .catch(() => false);
+}
+
+async function appInstalled(): Promise<boolean> {
+  const candidates = [
+    '/Applications/DeepSeek Harness.app',
+    '/Applications/DSH.app',
+    process.env['LOCALAPPDATA'] === undefined
+      ? ''
+      : `${process.env['LOCALAPPDATA']}/Programs/DeepSeek Harness/DSH.exe`,
+    '/opt/deepseek-harness/dsh'
+  ].filter((candidate) => candidate !== '');
+  for (const candidate of candidates) {
+    const exists = await stat(candidate).then(
+      () => true,
+      () => false
+    );
+    if (exists) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Воркспейсы из реестра приложения DSH (`~/.dsh/workspaces/*.json`). */
+async function appWorkspaces(): Promise<string[]> {
+  const directory = path.join(
+    process.env['HOME'] ?? process.env['USERPROFILE'] ?? '',
+    '.dsh',
+    'workspaces'
+  );
+  try {
+    const entries = await readdir(directory);
+    const workspaces: string[] = [];
+    for (const entry of entries) {
+      if (!entry.endsWith('.json')) {
+        continue;
+      }
+      try {
+        const parsed = JSON.parse(await readFile(path.join(directory, entry), 'utf8')) as {
+          path?: unknown;
+        };
+        if (typeof parsed.path === 'string' && parsed.path.trim() !== '') {
+          workspaces.push(parsed.path);
+        }
+      } catch {
+        // битый файл реестра не должен ломать онбординг
+      }
+    }
+    return workspaces;
+  } catch {
+    return [];
+  }
+}
+
+/** Приложение DSH: установлено и какие папки уже знает. */
+async function appEnvironment(): Promise<{
+  installed: boolean;
+  workspaces: readonly string[];
+}> {
+  const installed = await appInstalled();
+  return { installed, workspaces: installed ? await appWorkspaces() : [] };
+}
+
+async function whichDsh(): Promise<string | null> {
+  const { execFile } = await import('node:child_process');
+  const { promisify } = await import('node:util');
+  try {
+    const { stdout } = await promisify(execFile)('which', ['dsh']);
+    const value = stdout.trim();
+    return value === '' ? null : value;
+  } catch {
+    return null;
+  }
+}
+
+let onboarding: OnboardingController | undefined;
+
+function setupOnboarding(): OnboardingController {
+  onboarding ??= new OnboardingController({
+    detect: async () =>
+      detectEnvironment({
+        settingPath: vscode.workspace.getConfiguration('dsh').get<string>('executablePath'),
+        bundledPath:
+          globalStorageRuntimePath === undefined
+            ? undefined
+            : `${globalStorageRuntimePath}/runtime/bin/dsh`,
+        profile: vscode.workspace.getConfiguration('dsh').get<string>('profile') ?? 'acp',
+        pinnedVersion: PINNED_DSH_VERSION,
+        homeDirectory: process.env['HOME'] ?? process.env['USERPROFILE'] ?? '',
+        workspacePath: vscode.workspace.workspaceFolders?.[0]?.uri?.fsPath ?? '',
+        isFile: isExecutableFile,
+        which: whichDsh,
+        app: await appEnvironment()
+      }),
+    ui: {
+      ask: async (state) => {
+        const answer = await vscode.window.showInformationMessage(
+          `DSH runtime не найден (${state.scenario}). Установить закреплённую версию ${PINNED_DSH_VERSION} (≈120 МБ)?`,
+          'Установить рантайм',
+          'Указать путь',
+          'Документация',
+          'Повторить'
+        );
+        switch (answer) {
+          case 'Установить рантайм':
+            return 'install';
+          case 'Указать путь':
+            return 'path';
+          case 'Документация':
+            return 'docs';
+          case 'Повторить':
+            return 'retry';
+          default:
+            return 'dismiss';
+        }
+      },
+      askPath: async () =>
+        vscode.window.showInputBox({
+          prompt: 'Путь к исполняемому файлу dsh',
+          value: vscode.workspace.getConfiguration('dsh').get<string>('executablePath') ?? ''
+        }),
+      showProgress: (message) => outputChannel?.appendLine(message),
+      showError: (message) => {
+        void vscode.window.showErrorMessage(message);
+      },
+      showInfo: (message) => {
+        void vscode.window.showInformationMessage(message);
+      }
+    },
+    installRuntime: async () => {
+      throw new Error('автоустановка рантайма появится в задаче #028');
+    },
+    saveExecutablePath: async (value) => {
+      await vscode.workspace
+        .getConfiguration('dsh')
+        .update('executablePath', value, vscode.ConfigurationTarget.Global);
+    },
+    openDocs: async () => {
+      const readme = vscode.Uri.parse('https://github.com/deepseek-ai/deepseek-harness#readme');
+      if (typeof vscode.env?.openExternal === 'function') {
+        await vscode.env.openExternal(readme);
+      }
+    },
+    log: (line) => outputChannel?.appendLine(line)
+  });
+  return onboarding;
+}
+
+/** Детект + онбординг + предложение добавить папку в приложение DSH. */
+async function runOnboarding(): Promise<void> {
+  try {
+    const state = await setupOnboarding().ensure();
+    await maybeSuggestAppWorkspace(state);
+  } catch (error) {
+    outputChannel?.appendLine(
+      `онбординг: ошибка — ${error instanceof Error ? error.message : String(error)}`
+    );
+  }
+}
+
+/** `app`-сценарий: приложение знает не эту папку — предложить выбор один раз. */
+async function maybeSuggestAppWorkspace(state: {
+  readonly appInstalled: boolean;
+  readonly appWorkspace: boolean;
+}): Promise<void> {
+  if (!state.appInstalled || state.appWorkspace) {
+    return;
+  }
+  if ((await onboardingMemento?.get<boolean>('dsh.onboarding.appWorkspaceHandled')) === true) {
+    return;
+  }
+  const folder = vscode.workspace.workspaceFolders?.[0]?.uri?.fsPath;
+  const answer = await vscode.window.showInformationMessage(
+    'Приложение DSH установлено, но эта папка не в его воркспейсах.',
+    'Добавить как воркспейс DSH',
+    'Работать отдельно'
+  );
+  if (answer === undefined) {
+    return;
+  }
+  await onboardingMemento?.update('dsh.onboarding.appWorkspaceHandled', true);
+  if (answer === 'Добавить как воркспейс DSH' && folder !== undefined) {
+    const { execFile } = await import('node:child_process');
+    const { promisify } = await import('node:util');
+    try {
+      if (process.platform === 'darwin') {
+        await promisify(execFile)('open', ['-a', 'DeepSeek Harness', folder]);
+      } else {
+        await vscode.env.openExternal(vscode.Uri.file(folder));
+      }
+      outputChannel?.appendLine(`онбординг: папка ${folder} открыта в приложении DSH`);
+    } catch (error) {
+      outputChannel?.appendLine(
+        `онбординг: не удалось открыть папку в DSH — ${error instanceof Error ? error.message : String(error)}`
+      );
+    }
+  } else {
+    outputChannel?.appendLine('онбординг: выбран standalone-режим для этой папки');
+  }
+}
+
 async function runCommand(command: CommandId): Promise<void> {
+  if (command === COMMAND_IDS.setupRuntime) {
+    await runOnboarding();
+    const state = setupOnboarding().state;
+    await vscode.window.showInformationMessage(
+      state?.runtime === null || state?.runtime === undefined
+        ? `DSH: рантайм не найден (${state?.scenario ?? 'missing'}).`
+        : `DSH: выбран рантайм ${state.runtime.source}: ${state.runtime.command}`
+    );
+    return;
+  }
   if (command === COMMAND_IDS.openTaskBoard) {
     await kanbanProvider?.refresh();
     try {
