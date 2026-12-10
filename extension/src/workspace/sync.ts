@@ -6,6 +6,8 @@
  * и lock-переходы проверяются в Node (`tests/workspace-sync.test.mjs`).
  */
 
+import path from 'node:path';
+
 import { encodeWorkspacePath } from '../sessions/store';
 
 export type WorkspaceSyncState = 'synced' | 'standalone' | 'offline' | 'locked';
@@ -33,7 +35,12 @@ export interface WorkspaceSyncSnapshot extends WorkspaceSyncInput {
 
 /** Каталог сессий воркспейса: `~/.dsh/sessions/<encoded-cwd>`. */
 export function workspaceStoragePath(homeDirectory: string, workspacePath: string): string {
-  return `${homeDirectory.replace(/[\\/]+$/, '')}/.dsh/sessions/${encodeWorkspacePath(workspacePath)}`;
+  return path.join(
+    homeDirectory.replace(/[\\/]+$/, ''),
+    '.dsh',
+    'sessions',
+    encodeWorkspacePath(workspacePath)
+  );
 }
 
 /**
@@ -101,7 +108,8 @@ export interface DshAppDetectPorts {
   readonly homeDirectory: string;
   readonly platform: NodeJS.Platform;
   readonly localAppData?: string | undefined;
-  readonly isFile: (filePath: string) => Promise<boolean>;
+  /** Существует ли путь (на macOS `.app` — каталог, поэтому не isFile). */
+  readonly exists: (filePath: string) => Promise<boolean>;
   readonly readDir: (directory: string) => Promise<readonly string[]>;
   readonly readFile: (filePath: string) => Promise<string>;
 }
@@ -122,7 +130,7 @@ export function appCandidates(ports: Pick<DshAppDetectPorts, 'platform' | 'local
 export async function detectDshApp(ports: DshAppDetectPorts): Promise<DshAppInfo> {
   let installed = false;
   for (const candidate of appCandidates(ports)) {
-    if (await ports.isFile(candidate)) {
+    if (await ports.exists(candidate)) {
       installed = true;
       break;
     }
@@ -165,6 +173,20 @@ export function appKnowsWorkspace(
   }
   const normalized = workspacePath.replace(/[\\/]+$/, '');
   return workspaces.some((workspace) => workspace.replace(/[\\/]+$/, '') === normalized);
+}
+
+/** Человекочитаемая подпись состояния для уведомлений/панели. */
+export function syncStateLabel(state: WorkspaceSyncState): string {
+  switch (state) {
+    case 'synced':
+      return 'синхронизировано с приложением';
+    case 'standalone':
+      return 'свой рантайм';
+    case 'locked':
+      return 'сессия занята приложением (read-only)';
+    default:
+      return 'офлайн — доступны только сохранённые сессии';
+  }
 }
 
 /**

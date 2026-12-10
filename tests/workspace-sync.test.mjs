@@ -11,6 +11,7 @@ const {
   resolveWorkspaceSync,
   syncDiagnostics,
   syncStateChanged,
+  syncStateLabel,
   syncStatusText,
   workspaceStoragePath
 } = await import('../extension/src/workspace/sync.ts');
@@ -68,6 +69,8 @@ test('#030: статус-бар и диагностика показывают �
   assert.equal(syncStatusText('standalone'), 'DSH · standalone');
   assert.equal(syncStatusText('offline'), 'DSH · offline');
   assert.equal(syncStatusText('locked'), 'DSH · locked · read-only');
+  assert.match(syncStateLabel('synced'), /синхронизировано/);
+  assert.match(syncStateLabel('offline'), /офлайн/);
 
   const snapshot = resolveWorkspaceSync({
     ...base,
@@ -127,7 +130,8 @@ test('#030: app-детект читает реестр воркспейсов и
   const ports = {
     homeDirectory: '/home/u',
     platform: 'darwin',
-    isFile: async (filePath) => filePath === '/Applications/DeepSeek Harness.app',
+    // .app — каталог: проверяется существование, а не isFile.
+    exists: async (filePath) => filePath === '/Applications/DeepSeek Harness.app',
     readDir: async () => ['a.json', 'broken.json', 'readme.txt'],
     readFile: async (filePath) => {
       if (filePath.endsWith('a.json')) {
@@ -142,8 +146,21 @@ test('#030: app-детект читает реестр воркспейсов и
   assert.equal(appKnowsWorkspace(app.workspaces, '/repo/FirstOne/'), true);
   assert.equal(appKnowsWorkspace(app.workspaces, '/repo/Other'), false);
 
-  const missing = await detectDshApp({ ...ports, isFile: async () => false });
+  const missing = await detectDshApp({ ...ports, exists: async () => false });
   assert.deepEqual(missing, { installed: false, workspaces: [] });
+
+  // macOS: .app — каталог; раньше isFile() давал false и synced был недостижим.
+  const macApp = await detectDshApp({
+    ...ports,
+    exists: async (filePath) => filePath === '/Applications/DeepSeek Harness.app'
+  });
+  assert.equal(macApp.installed, true);
+  const synced = resolveWorkspaceSync({
+    ...base,
+    appInstalled: macApp.installed,
+    appWorkspace: appKnowsWorkspace(macApp.workspaces, '/repo/FirstOne')
+  });
+  assert.equal(synced.state, 'synced');
 });
 
 test('#030: locked-сессия не теряет lock при слиянии с ACP', () => {

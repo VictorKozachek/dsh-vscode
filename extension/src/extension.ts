@@ -84,6 +84,7 @@ import {
   resolveWorkspaceSync,
   syncDiagnostics,
   syncStateChanged,
+  syncStateLabel,
   workspaceStoragePath,
   type WorkspaceSyncSnapshot
 } from './workspace/sync';
@@ -1583,7 +1584,7 @@ async function refreshWorkspaceSync(): Promise<void> {
     });
     lastSyncSnapshot = snapshot;
     applySyncStatus(syncStatusItem, snapshot, COMMAND_IDS.syncDiagnostics);
-  sessionsViewHandle?.setSyncState?.(snapshot.state);
+  sessionsViewHandle?.setSyncState?.(syncStateLabel(snapshot.state));
     lastSyncState = snapshot.state;
     return;
   }
@@ -1599,9 +1600,9 @@ async function refreshWorkspaceSync(): Promise<void> {
       ...(process.env['LOCALAPPDATA'] === undefined
         ? {}
         : { localAppData: process.env['LOCALAPPDATA'] }),
-      isFile: (filePath) =>
+      exists: (filePath) =>
         stat(filePath)
-          .then((stats) => stats.isFile())
+          .then(() => true)
           .catch(() => false),
       readDir: (directory) => readdir(directory),
       readFile: (filePath) => readFile(filePath, 'utf8')
@@ -1646,9 +1647,9 @@ async function refreshWorkspaceSync(): Promise<void> {
   });
   lastSyncSnapshot = snapshot;
   applySyncStatus(syncStatusItem, snapshot, COMMAND_IDS.syncDiagnostics);
-  sessionsViewHandle?.setSyncState?.(snapshot.state);
+  sessionsViewHandle?.setSyncState?.(syncStateLabel(snapshot.state));
   if (syncStateChanged(lastSyncState, snapshot.state)) {
-    const message = `DSH: синхронизация — ${snapshot.state}`;
+    const message = `DSH: синхронизация — ${syncStateLabel(snapshot.state)}`;
     void vscode.window.showInformationMessage(message);
     outputChannel?.appendLine(message);
   }

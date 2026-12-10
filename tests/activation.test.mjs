@@ -433,8 +433,8 @@ test('активация: статус-бар показывает имя отк
   const context = { subscriptions: [] };
 
   extension.activate(context);
-  for (let attempt = 0; attempt < 50 && state.syncStatusBar.text === ''; attempt += 1) {
-    await tick();
+  for (let attempt = 0; attempt < 100 && state.syncStatusBar.text === ''; attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
   }
 
   assert.equal(state.statusBar.text, 'DSH · demo-project · idle');
