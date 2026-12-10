@@ -56,6 +56,18 @@ test('группировка по дате и сортировка внутри 
   assert.equal(view.groups[0].items[1].badge, 'idle');
 });
 
+test('занятая сессия: contextValue для действия «Открыть в приложении»', () => {
+  const view = buildSessionsView({
+    now: NOW,
+    snapshot: snapshot({ sessionId: null }),
+    sessions: [session('sess-locked', '2026-11-13T10:00:00.000Z', { locked: true })]
+  });
+  const item = view.groups[0].items[0];
+  assert.equal(item.badge, 'locked');
+  assert.equal(item.contextValue, 'dshSession.locked');
+  assert.match(item.tooltip, /занята приложением/);
+});
+
 test('бакеты дат: сегодня/вчера/ранее и битая дата', () => {
   // Даты локальные: группировка идёт по локальному дню пользователя.
   const local = (y, m, d, h, min) => new Date(y, m - 1, d, h, min).toISOString();

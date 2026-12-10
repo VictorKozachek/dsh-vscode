@@ -31,6 +31,10 @@ const extraCommands = {
   'dsh.pruneWorkspaces': 'DSH: Prune Workspaces',
   // #028: автономная установка pinned-рантайма.
   'dsh.installRuntime': 'DSH: Install Runtime',
+  // #030: открыть занятую сессию в приложении DSH.
+  'dsh.sessions.openInApp': 'DSH: Open Session in DSH App',
+  // #030: диагностика синхронизации воркспейса.
+  'dsh.sync.diagnostics': 'DSH: Sync Diagnostics',
   // #022: панель Sessions и её действия.
   'dsh.sessions.create': 'DSH: Create Session',
   'dsh.sessions.refresh': 'DSH: Refresh Sessions',

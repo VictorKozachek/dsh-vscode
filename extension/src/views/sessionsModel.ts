@@ -359,7 +359,12 @@ function toItem(session: DshSessionSummary, activeSessionId: string | null): Ses
       .join('\n'),
     badge,
     ...(role === undefined ? {} : { role }),
-    contextValue: active ? 'dshSession.active' : 'dshSession',
+    contextValue:
+      session.locked === true
+        ? 'dshSession.locked'
+        : active
+          ? 'dshSession.active'
+          : 'dshSession',
     updatedAt: session.updatedAt,
     workspaceId: session.workspaceId
   };

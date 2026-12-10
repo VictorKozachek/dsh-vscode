@@ -219,6 +219,16 @@
         "command": "dsh.installRuntime",
         "title": "Install Runtime",
         "category": "DSH"
+      },
+      {
+        "command": "dsh.sync.diagnostics",
+        "title": "Sync Diagnostics",
+        "category": "DSH"
+      },
+      {
+        "command": "dsh.sessions.openInApp",
+        "title": "Open Session in DSH App",
+        "category": "DSH"
       }
     ],
     "configuration": {
@@ -448,6 +458,11 @@
           "command": "dsh.showBoard",
           "when": "view == dsh.kanban && viewItem == dshKanbanCard",
           "group": "inline"
+        },
+        {
+          "command": "dsh.sessions.openInApp",
+          "when": "view == dsh.sessions && viewItem == dshSession.locked",
+          "group": "inline@1"
         }
       ],
       "commandPalette": []

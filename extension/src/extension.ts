@@ -1,4 +1,4 @@
-import { mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, realpath, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import * as vscode from 'vscode';
@@ -84,6 +84,17 @@ import { OnboardingController } from './onboarding/onboardingController';
 import { discoverRuntime } from './runtime/discovery';
 import { bundledRuntimeCommand, installBundledRuntime, PINNED_DSH_VERSION } from './runtime/bundle';
 import {
+  appKnowsWorkspace,
+  detectDshApp,
+  resolveWorkspaceSync,
+  syncDiagnostics,
+  syncStateChanged,
+  syncStateLabel,
+  workspaceStoragePath,
+  type WorkspaceSyncSnapshot
+} from './workspace/sync';
+import { applySyncStatus } from './workspace/syncStatus';
+import {
   AcpRuntime,
   buildSpawnPlan,
   isEnvNodeScript,
@@ -113,6 +124,7 @@ export const COMMAND_IDS = {
   showBoard: 'dsh.showBoard',
   openSessionsPanel: 'dsh.sessions.openPanel',
   setupRuntime: 'dsh.setupRuntime',
+  syncDiagnostics: 'dsh.sync.diagnostics',
   installRuntime: 'dsh.installRuntime'
 } as const;
 
@@ -135,10 +147,18 @@ const COMMAND_TITLES: Readonly<Record<CommandId, string>> = {
   [COMMAND_IDS.showBoard]: 'DSH: Показать доску',
   [COMMAND_IDS.openSessionsPanel]: 'DSH: Open Sessions Panel',
   [COMMAND_IDS.setupRuntime]: 'DSH: Setup Runtime',
+  [COMMAND_IDS.syncDiagnostics]: 'DSH: Sync Diagnostics',
   [COMMAND_IDS.installRuntime]: 'DSH: Install Runtime'
 };
 
 let statusBarItem: vscode.StatusBarItem | undefined;
+let syncStatusItem: vscode.StatusBarItem | undefined;
+let syncInterval: NodeJS.Timeout | undefined;
+let sessionsViewHandle:
+  | (vscode.Disposable & { setSyncState?: ((state: string) => void) | undefined })
+  | undefined;
+let lastSyncState: WorkspaceSyncSnapshot['state'] | undefined;
+let lastSyncSnapshot: WorkspaceSyncSnapshot | undefined;
 let workspaceLifecycle: WorkspaceLifecycleHandle | undefined;
 let lastContextPack: unknown;
 let remoteWarningShown = false;
@@ -256,6 +276,14 @@ export function activate(context: vscode.ExtensionContext): void {
   statusBarItem.tooltip = 'DSH for VS Code';
   statusBarItem.command = COMMAND_IDS.newSession;
   context.subscriptions.push(statusBarItem);
+  syncStatusItem = vscode.window.createStatusBarItem(
+    'dsh.sync',
+    vscode.StatusBarAlignment.Left,
+    99
+  );
+  syncStatusItem.name = 'DSH Sync';
+  syncStatusItem.command = COMMAND_IDS.syncDiagnostics;
+  context.subscriptions.push(syncStatusItem);
   updateStatusBar();
 
   for (const command of Object.values(COMMAND_IDS)) {
@@ -651,6 +679,7 @@ export function activate(context: vscode.ExtensionContext): void {
     panelState: () => currentPanelState(),
     onRuntimeState: (state, runtime) => {
       updateStatusBarRuntime(state);
+      void refreshWorkspaceSync();
       maybeWarnRemoteRuntime();
       if (state === 'failed') {
         void showRuntimeFailure(runtime).catch((error: unknown) => {
@@ -674,8 +703,7 @@ export function activate(context: vscode.ExtensionContext): void {
   context.subscriptions.push(workspaceLifecycle);
 
   // Панель Sessions (#022): список сессий воркспейса поверх SessionManager.
-  context.subscriptions.push(
-    registerSessionsView(context, {
+  sessionsViewHandle = registerSessionsView(context, {
       getManager: () => sessionManager,
       log: (line) => {
         log.appendLine(line);
@@ -691,6 +719,7 @@ export function activate(context: vscode.ExtensionContext): void {
         }
         return result.sessions.map((session) => session.summary);
       },
+      getSyncState: () => lastSyncSnapshot?.state,
       openTranscript: async (sessionId) => {
         const workspacePath = vscode.workspace.workspaceFolders?.[0]?.uri?.fsPath;
         if (workspacePath === undefined) {
@@ -714,8 +743,8 @@ export function activate(context: vscode.ExtensionContext): void {
           await chatEditor?.open(vscode.ViewColumn.Beside);
         }
       }
-    })
-  );
+  });
+  context.subscriptions.push(sessionsViewHandle);
 
 
 
@@ -724,12 +753,18 @@ export function activate(context: vscode.ExtensionContext): void {
   const stopSessionStoreWatch = sessionStore.watch(
     () => {
       notifyStoredSessionsChanged();
+      void refreshWorkspaceSync();
       void pollLiveMirrors();
     },
     300,
     vscode.workspace.workspaceFolders?.[0]?.uri?.fsPath
   );
   context.subscriptions.push({ dispose: stopSessionStoreWatch });
+  void refreshWorkspaceSync();
+  syncInterval = setInterval(() => {
+    void refreshWorkspaceSync();
+  }, 10_000);
+  syncInterval.unref?.();
 
   void showLayoutHint(layoutPorts(), {
     get: (key) => context.globalState?.get<boolean>(key),
@@ -759,6 +794,12 @@ export async function deactivate(): Promise<void> {
   workspaceLifecycle = undefined;
   statusBarItem?.dispose();
   statusBarItem = undefined;
+  if (syncInterval !== undefined) {
+    clearInterval(syncInterval);
+    syncInterval = undefined;
+  }
+  syncStatusItem?.dispose();
+  syncStatusItem = undefined;
 }
 
 /** Состояние панели чата для только что открытого WebView. */
@@ -1568,6 +1609,93 @@ async function hasKanbanBoard(): Promise<boolean> {
   });
 }
 
+/** Пересчёт состояния синхронизации (#030) и индикатор/уведомление. */
+async function refreshWorkspaceSync(): Promise<void> {
+  const workspacePath = vscode.workspace.workspaceFolders?.[0]?.uri?.fsPath;
+  if (workspacePath === undefined) {
+    const snapshot = resolveWorkspaceSync({
+      runtimeAvailable: false,
+      appInstalled: false,
+      appWorkspace: false,
+      storedSessionCount: 0,
+      activeLocked: false,
+      storagePath: ''
+    });
+    lastSyncSnapshot = snapshot;
+    applySyncStatus(syncStatusItem, snapshot, COMMAND_IDS.syncDiagnostics);
+  sessionsViewHandle?.setSyncState?.(syncStateLabel(snapshot.state));
+    lastSyncState = snapshot.state;
+    return;
+  }
+  const home = process.env['HOME'] ?? process.env['USERPROFILE'] ?? '';
+  // Канонический путь: симлинки не должны ломать сопоставление с DSH.
+  const canonical = await realpath(workspacePath).catch(() => workspacePath);
+  let appInstalled = false;
+  let appWorkspaces: readonly string[] = [];
+  try {
+    const app = await detectDshApp({
+      homeDirectory: home,
+      platform: process.platform,
+      ...(process.env['LOCALAPPDATA'] === undefined
+        ? {}
+        : { localAppData: process.env['LOCALAPPDATA'] }),
+      exists: (filePath) =>
+        stat(filePath)
+          .then(() => true)
+          .catch(() => false),
+      readDir: (directory) => readdir(directory),
+      readFile: (filePath) => readFile(filePath, 'utf8')
+    });
+    appInstalled = app.installed;
+    appWorkspaces = app.workspaces;
+  } catch {
+    // приложение не найдено/реестр недоступен
+  }
+  // Не запускаем discovery/`dsh --version` на каждый refresh: берём уже
+  // подключённый рантайм; состояние обновится по onRuntimeState.
+  const runtime = dshRuntime;
+  const runtimeAvailable = runtime !== undefined && runtime.state !== 'failed';
+  const runtimeSource = runtime?.diagnostics.displayPath;
+  const runtimeVersion = runtime?.version.dsh;
+  let storedSessionCount = 0;
+  let activeLocked = false;
+  try {
+    const stored = await sessionStore.list(canonical);
+    storedSessionCount = stored.sessions.length;
+    const activeId = sessionManager?.state.sessionId;
+    if (activeId !== null && activeId !== undefined) {
+      const normalized = activeId.replace(/^session-/, '');
+      activeLocked = stored.sessions.some(
+        (session) =>
+          session.locked &&
+          session.summary.id.replace(/^session-/, '') === normalized
+      );
+    }
+  } catch {
+    // нет хранилища — offline/standalone
+  }
+  const snapshot = resolveWorkspaceSync({
+    runtimeAvailable,
+    ...(runtimeSource === undefined ? {} : { runtimeSource }),
+    ...(runtimeVersion === undefined ? {} : { runtimeVersion }),
+    appInstalled,
+    appWorkspace: appKnowsWorkspace(appWorkspaces, canonical),
+    storedSessionCount,
+    activeLocked,
+    storagePath: workspaceStoragePath(home, canonical)
+  });
+  lastSyncSnapshot = snapshot;
+  applySyncStatus(syncStatusItem, snapshot, COMMAND_IDS.syncDiagnostics);
+  sessionsViewHandle?.setSyncState?.(syncStateLabel(snapshot.state));
+  if (syncStateChanged(lastSyncState, snapshot.state)) {
+    const message = `DSH: синхронизация — ${syncStateLabel(snapshot.state)}`;
+    void vscode.window.showInformationMessage(message);
+    outputChannel?.appendLine(message);
+  }
+  lastSyncState = snapshot.state;
+  outputChannel?.appendLine(`sync: ${syncDiagnostics(snapshot).replaceAll('\n', '; ')}`);
+}
+
 /** Следить за логом активной сессии, даже если транскрипт не открыт. */
 async function startLiveMirrorForActiveSession(): Promise<void> {
   const sessionId = sessionManager?.state.sessionId;
@@ -2009,6 +2137,17 @@ async function maybeSuggestAppWorkspace(state: {
 }
 
 async function runCommand(command: CommandId): Promise<void> {
+  if (command === COMMAND_IDS.syncDiagnostics) {
+    const snapshot = lastSyncSnapshot;
+    if (snapshot === undefined) {
+      await refreshWorkspaceSync();
+    }
+    const current = lastSyncSnapshot;
+    if (current !== undefined) {
+      await vscode.window.showInformationMessage(syncDiagnostics(current), { modal: true });
+    }
+    return;
+  }
   if (command === COMMAND_IDS.setupRuntime) {
     await runOnboarding(true);
     const state = setupOnboarding().state;
