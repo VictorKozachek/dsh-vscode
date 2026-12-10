@@ -107,7 +107,8 @@ test('состояния: загрузка, пусто, ошибка', () => {
     snapshot: snapshot({ status: 'offline' }),
     sessions: [session('s', '2026-11-13T10:00:00.000Z')]
   });
-  assert.equal(offline.kind, 'error', 'остановленный рантайм не роняет панель');
+  assert.equal(offline.kind, 'ready', 'сохранённые сессии видны при offline');
+  assert.equal(offline.offline, true);
 });
 
 test('SessionRefreshLoop: опрос только пока видимо, reset переставляет таймер', () => {
@@ -225,4 +226,43 @@ test('bucketOf: «вчера» — календарный вчерашний д�
   const now = new Date(2026, 10, 13, 10, 0, 0);
   assert.equal(bucketOf(new Date(2026, 10, 12, 23, 59, 0).toISOString(), now), 'yesterday');
   assert.equal(bucketOf(new Date(2026, 10, 11, 23, 59, 0).toISOString(), now), 'earlier');
+});
+
+test('locked-сессия: бейдж и подсказка «занята приложением»', () => {
+  const view = buildSessionsView({
+    now: NOW,
+    snapshot: snapshot({ sessionId: 'other' }),
+    sessions: [session('s', '2026-11-13T10:00:00.000Z', { title: 'Чужая', locked: true })]
+  });
+  const item = view.groups.flatMap((group) => group.items).find((entry) => entry.id === 's');
+  assert.ok(item);
+  assert.equal(item.badge, 'locked');
+  assert.match(item.description, /занята приложением/);
+  assert.match(item.tooltip, /read-only/);
+});
+
+test('sessionLabel: id с префиксом session- не попадает в имя', () => {
+  assert.equal(
+    sessionLabel({ id: 'session-6b8d090d-8852-4f60', workspaceId: 'ws', updatedAt: '' }),
+    'Сессия 6b8d090d'
+  );
+  assert.equal(
+    sessionLabel({ id: 'session-6b8d', workspaceId: 'ws', title: '  ', updatedAt: '' }),
+    'Сессия 6b8d'
+  );
+  assert.equal(
+    sessionLabel({ id: 'session-6b8d', workspaceId: 'ws', title: 'Оркестратор', updatedAt: '' }),
+    'Оркестратор'
+  );
+});
+
+test('offline: сохранённые сессии показываются с offline-флагом', () => {
+  const view = buildSessionsView({
+    now: NOW,
+    snapshot: { ...snapshot(), status: 'offline' },
+    sessions: [session('s', '2026-11-13T10:00:00.000Z', { title: 'Store' })]
+  });
+  assert.equal(view.kind, 'ready');
+  assert.equal(view.offline, true);
+  assert.equal(view.groups[0].items[0].label, 'Store');
 });

@@ -12,7 +12,7 @@ import type { DshSessionSummary } from '@dsh-vscode/protocol';
 import type { SessionSnapshot } from '../sessions/sessionManager';
 
 /** Бейдж сессии. */
-export type SessionBadge = 'active' | 'idle' | 'error';
+export type SessionBadge = 'active' | 'idle' | 'error' | 'locked';
 
 /** Строка списка. */
 export interface SessionViewItem {
@@ -53,6 +53,8 @@ export type SessionsViewState =
       readonly kind: 'ready';
       readonly groups: readonly SessionGroup[];
       readonly activeSessionId: string | null;
+      /** ACP офлайн, показаны сохранённые сессии хранилища. */
+      readonly offline?: boolean | undefined;
     };
 
 /** Подпись пустого состояния. */
@@ -103,13 +105,24 @@ export function bucketOf(updatedAt: string, now: Date): SessionGroupKey {
 /** Название сессии: заголовок или короткий id. */
 export function sessionLabel(session: DshSessionSummary): string {
   const title = session.title?.trim();
-  return title === undefined || title === '' ? `Сессия ${session.id.slice(0, 8)}` : title;
+  if (title !== undefined && title !== '') {
+    return title;
+  }
+  // Без title показываем дату/время обновления (без session-<id>): старые
+  // ACP-сессии читаемы, пока #025 не подтянул реальные имена из хранилища.
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(session.updatedAt ?? '');
+  if (match !== null) {
+    return `Сессия ${match[3]}.${match[2]} ${match[4]}:${match[5]}`;
+  }
+  const id = session.id.replace(/^session-/, '');
+  return `Сессия ${id.slice(0, 8)}`;
 }
 
 /** Строит состояние панели. */
 export function buildSessionsView(input: BuildSessionsInput): SessionsViewState {
   const offline = input.snapshot.status === 'offline';
-  const error = input.error ?? (offline ? 'рантайм DSH недоступен' : null);
+  const storedFallback = offline && input.sessions.length > 0;
+  const error = input.error ?? (offline && !storedFallback ? 'рантайм DSH недоступен' : null);
   if (error !== null && error !== undefined) {
     return {
       kind: 'error',
@@ -178,7 +191,7 @@ export function buildSessionsView(input: BuildSessionsInput): SessionsViewState 
     }
   }
 
-  return { kind: 'ready', groups, activeSessionId };
+  return { kind: 'ready', groups, activeSessionId, ...(offline ? { offline: true } : {}) };
 }
 
 function toItem(session: DshSessionSummary, activeSessionId: string | null): SessionViewItem {
@@ -187,9 +200,17 @@ function toItem(session: DshSessionSummary, activeSessionId: string | null): Ses
     ? 'active'
     : session.status === 'error'
       ? 'error'
-      : 'idle';
+      : session.locked === true
+        ? 'locked'
+        : 'idle';
   const details = [
-    active ? 'активна' : session.status === 'error' ? 'ошибка' : shortDate(session.updatedAt),
+    active
+      ? 'активна'
+      : session.status === 'error'
+        ? 'ошибка'
+        : session.locked === true
+          ? 'занята приложением'
+          : shortDate(session.updatedAt),
     session.preset ?? null,
     session.model ?? null
   ].filter((value): value is string => value !== null && value !== '');
@@ -204,6 +225,7 @@ function toItem(session: DshSessionSummary, activeSessionId: string | null): Ses
       session.preset === undefined ? null : `пресет: ${session.preset}`,
       session.model === undefined ? null : `модель: ${session.model}`,
       `обновлена: ${session.updatedAt}`,
+      session.locked === true ? 'занята приложением DSH — read-only; закройте сессию в DSH, чтобы продолжить здесь' : null,
       active ? 'клик: уже активна' : 'клик: сделать активной'
     ]
       .filter((line): line is string => line !== null)

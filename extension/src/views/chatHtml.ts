@@ -138,7 +138,13 @@ export type WebviewMessage =
   | { readonly kind: 'boardInstall' }
   | { readonly kind: 'boardOpenCard'; readonly path: string }
   | { readonly kind: 'boardCreate' }
-  | { readonly kind: 'boardClose' };
+  | { readonly kind: 'boardClose' }
+  | { readonly kind: 'boardNewTask' }
+  | { readonly kind: 'boardAction'; readonly id: string; readonly action: 'promote' | 'backlog' | 'merge' }
+  | { readonly kind: 'boardOpenBranch'; readonly id: string; readonly branch: string }
+  | { readonly kind: 'boardOpenDiff'; readonly path: string }
+  | { readonly kind: 'showBoard' }
+  | { readonly kind: 'panelTab'; readonly tab: 'chat' | 'board' };
 
 /** Типы сообщений WebView → extension (для проверки паритета с webview/). */
 export const WEBVIEW_MESSAGE_TYPES = [
@@ -157,7 +163,13 @@ export const WEBVIEW_MESSAGE_TYPES = [
   'boardInstall',
   'boardOpenCard',
   'boardCreate',
-  'boardClose'
+  'boardClose',
+  'boardNewTask',
+  'boardAction',
+  'boardOpenBranch',
+  'boardOpenDiff',
+  'showBoard',
+  'panelTab'
 ] as const;
 
 /** Статус потока ответа в панели. */
@@ -222,7 +234,13 @@ export type ExtensionMessage =
   | { readonly type: 'composerDraft'; readonly text: string }
   | { readonly type: 'replaceFeed'; readonly records: readonly FeedRecordDto[] }
   | { readonly type: 'settingsOpen'; readonly values: Readonly<Record<string, unknown>> }
-  | { readonly type: 'boardOpen'; readonly data: BoardDataDto };
+  | { readonly type: 'boardOpen'; readonly data: BoardDataDto }
+  | {
+      readonly type: 'panelMode';
+      readonly editor: boolean;
+      readonly boardAvailable: boolean;
+      readonly activeTab: 'chat' | 'board';
+    };
 
 /**
  * Разбирает сообщение из WebView. Возвращает `null`, если сообщение не по
@@ -274,6 +292,16 @@ export function parseWebviewMessage(raw: unknown): WebviewMessage | null {
   if (type === 'retryChat') {
     return { kind: 'retryChat' };
   }
+  if (type === 'showBoard') {
+    return { kind: 'showBoard' };
+  }
+  if (type === 'panelTab') {
+    const tab = record['tab'];
+    if (tab !== 'chat' && tab !== 'board') {
+      return null;
+    }
+    return { kind: 'panelTab', tab };
+  }
   if (type === 'settingsApply') {
     const values = record['values'];
     if (typeof values !== 'object' || values === null || Array.isArray(values)) {
@@ -296,6 +324,26 @@ export function parseWebviewMessage(raw: unknown): WebviewMessage | null {
   }
   if (type === 'boardClose') {
     return { kind: 'boardClose' };
+  }
+  if (type === 'boardNewTask') {
+    return { kind: 'boardNewTask' };
+  }
+  if (type === 'boardOpenBranch') {
+    const id = typeof record['id'] === 'string' ? record['id'] : '';
+    const branch = typeof record['branch'] === 'string' ? record['branch'] : '';
+    return id === '' ? null : { kind: 'boardOpenBranch', id, branch };
+  }
+  if (type === 'boardOpenDiff') {
+    const path = typeof record['path'] === 'string' ? record['path'] : '';
+    return path === '' ? null : { kind: 'boardOpenDiff', path };
+  }
+  if (type === 'boardAction') {
+    const id = typeof record['id'] === 'string' ? record['id'] : '';
+    const action = record['action'];
+    if (id === '' || (action !== 'promote' && action !== 'backlog' && action !== 'merge')) {
+      return null;
+    }
+    return { kind: 'boardAction', id, action };
   }
   return null;
 }
@@ -526,7 +574,13 @@ export class ChatSession {
       message.kind === 'boardInstall' ||
       message.kind === 'boardOpenCard' ||
       message.kind === 'boardCreate' ||
-      message.kind === 'boardClose'
+      message.kind === 'boardClose' ||
+      message.kind === 'boardNewTask' ||
+      message.kind === 'boardAction' ||
+      message.kind === 'boardOpenBranch' ||
+      message.kind === 'boardOpenDiff' ||
+      message.kind === 'showBoard' ||
+      message.kind === 'panelTab'
     ) {
       return [];
     }

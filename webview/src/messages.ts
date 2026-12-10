@@ -74,11 +74,17 @@ export const WEBVIEW_MESSAGE_TYPES = [
   'openNewSession',
   'retryChat',
   'settingsApply',
+  'showBoard',
+  'panelTab',
   'boardRefresh',
   'boardInstall',
   'boardOpenCard',
   'boardCreate',
-  'boardClose'
+  'boardClose',
+  'boardNewTask',
+  'boardAction',
+  'boardOpenBranch',
+  'boardOpenDiff'
 ] as const;
 
 /** Сообщения extension host → WebView. */
@@ -184,11 +190,17 @@ export type WebviewToExtension =
   | { readonly type: 'openNewSession' }
   | { readonly type: 'retryChat' }
   | { readonly type: 'settingsApply'; readonly values: Readonly<Record<string, unknown>> }
+  | { readonly type: 'showBoard' }
+  | { readonly type: 'panelTab'; readonly tab: 'chat' | 'board' }
   | { readonly type: 'boardRefresh' }
   | { readonly type: 'boardInstall' }
   | { readonly type: 'boardOpenCard'; readonly path: string }
   | { readonly type: 'boardCreate' }
-  | { readonly type: 'boardClose' };
+  | { readonly type: 'boardClose' }
+  | { readonly type: 'boardNewTask' }
+  | { readonly type: 'boardAction'; readonly id: string; readonly action: 'promote' | 'backlog' | 'merge' }
+  | { readonly type: 'boardOpenBranch'; readonly id: string; readonly branch: string }
+  | { readonly type: 'boardOpenDiff'; readonly path: string };
 
 /** Сообщение из extension host в WebView. */
 export type ExtensionToWebview =
@@ -211,4 +223,10 @@ export type ExtensionToWebview =
   | { readonly type: 'composerDraft'; readonly text: string }
   | { readonly type: 'replaceFeed'; readonly records: readonly FeedRecordDto[] }
   | { readonly type: 'settingsOpen'; readonly values: Readonly<Record<string, unknown>> }
-  | { readonly type: 'boardOpen'; readonly data: BoardDataDto };
+  | { readonly type: 'boardOpen'; readonly data: BoardDataDto }
+  | {
+      readonly type: 'panelMode';
+      readonly editor: boolean;
+      readonly boardAvailable: boolean;
+      readonly activeTab: 'chat' | 'board';
+    };

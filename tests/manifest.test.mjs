@@ -40,6 +40,8 @@ const extraCommands = {
   'dsh.sessions.openTranscript': 'DSH: Open Transcript',
   // #012: выбор primary в multi-root.
   'dsh.choosePrimaryWorkspace': 'DSH: Choose Primary Workspace',
+  'dsh.openChat': 'DSH: Open Chat',
+  'dsh.showBoard': 'DSH: Показать доску',
   // #010: откат последней правки DiffService.
   'dsh.revertLastEdit': 'DSH: Revert Last Edit',
   // #014: read-only Kanban-панель.
@@ -79,6 +81,12 @@ const expectedSettings = {
   'dsh.primaryWorkspace': { type: 'string', default: '' },
   'dsh.models': { type: 'array', default: [] },
   'dsh.kanban.enabled': { type: 'boolean', default: true },
+  // Не из §9: поведение большого чата (#032).
+  'dsh.chat.editorOpen': {
+    type: 'string',
+    default: 'onSessionSelect',
+    values: ['onSessionSelect', 'always', 'manual']
+  },
   'dsh.telemetry.enabled': { type: 'boolean', default: false }
 };
 
