@@ -331,7 +331,13 @@ export function registerSessionsView(
         await notify(`DSH: откройте сессию в приложении: ${appPath}`);
         return;
       }
-      await vscode.env.openExternal(vscode.Uri.file(appPath));
+      try {
+        await vscode.env.openExternal(vscode.Uri.file(appPath));
+      } catch (error) {
+        await notify(
+          `DSH: не удалось открыть приложение ${appPath}: ${error instanceof Error ? error.message : String(error)}`
+        );
+      }
     }),
     vscode.commands.registerCommand(SESSIONS_COMMANDS.search, async () => {
       const query = await vscode.window.showInputBox({

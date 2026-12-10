@@ -27,6 +27,8 @@ function createFakeVscode({ settings = {} } = {}) {
     webviewMessages: [],
     webviewListeners: [],
     settings,
+    openedExternal: [],
+    fsExisting: new Set(),
     workspaceFolders: [{ name: 'demo-project', index: 0, uri: { fsPath: '/demo-project' } }]
   };
 
@@ -90,7 +92,16 @@ function createFakeVscode({ settings = {} } = {}) {
         this.pattern = pattern;
       }
     },
-    env: { language: 'ru' },
+    env: {
+      language: 'ru',
+      async openExternal(uri) {
+        state.openedExternal.push(uri.fsPath);
+        if (state.openExternalError !== undefined) {
+          throw new Error(state.openExternalError);
+        }
+        return true;
+      }
+    },
     ViewColumn: { Active: -1, Beside: -2, One: 1, Two: 2 },
     window: {
       createStatusBarItem(id, alignment, priority) {
@@ -241,6 +252,12 @@ function createFakeVscode({ settings = {} } = {}) {
     },
     workspace: {
       fs: {
+        async stat(uri) {
+          if (state.fsExisting.has(uri.fsPath)) {
+            return { type: 1 };
+          }
+          throw new Error('ENOENT');
+        },
         async readFile() {
           throw new Error('ENOENT');
         }
@@ -425,6 +442,55 @@ test('активация: New Session открывает форму и созд�
     sandbox: 'danger-full-access',
     approval: 'never'
   });
+});
+
+test('#030: openInApp без приложения не падает и сообщает', async () => {
+  const { fake, state } = createFakeVscode();
+  const extension = loadExtensionWithFakeVscode(fake);
+  extension.activate({ subscriptions: [] });
+  await state.commands.get('dsh.sessions.openInApp')();
+  assert.ok(
+    state.messages.some((message) => /приложение не найдено/.test(message)),
+    'сообщение об отсутствии приложения'
+  );
+  assert.deepEqual(state.openedExternal, []);
+  await extension.deactivate();
+});
+
+test('#030: openInApp открывает найденное приложение', async () => {
+  const candidate =
+    process.platform === 'darwin'
+      ? '/Applications/DeepSeek Harness.app'
+      : process.platform === 'win32'
+        ? `${process.env.LOCALAPPDATA ?? 'C:/Users/u/AppData/Local'}/Programs/DeepSeek Harness/DSH.exe`
+        : '/opt/deepseek-harness/dsh';
+  const { fake, state } = createFakeVscode();
+  state.fsExisting.add(candidate);
+  const extension = loadExtensionWithFakeVscode(fake);
+  extension.activate({ subscriptions: [] });
+  await state.commands.get('dsh.sessions.openInApp')();
+  assert.deepEqual(state.openedExternal, [candidate]);
+  await extension.deactivate();
+});
+
+test('#030: openInApp ловит отказ ОС открыть приложение', async () => {
+  const candidate =
+    process.platform === 'darwin'
+      ? '/Applications/DeepSeek Harness.app'
+      : process.platform === 'win32'
+        ? `${process.env.LOCALAPPDATA ?? 'C:/Users/u/AppData/Local'}/Programs/DeepSeek Harness/DSH.exe`
+        : '/opt/deepseek-harness/dsh';
+  const { fake, state } = createFakeVscode();
+  state.fsExisting.add(candidate);
+  state.openExternalError = 'permission denied';
+  const extension = loadExtensionWithFakeVscode(fake);
+  extension.activate({ subscriptions: [] });
+  await state.commands.get('dsh.sessions.openInApp')();
+  assert.ok(
+    state.messages.some((message) => /не удалось открыть приложение/.test(message)),
+    'ошибка открытия показана пользователю'
+  );
+  await extension.deactivate();
 });
 
 test('активация: статус-бар показывает имя открытой папки', async () => {
