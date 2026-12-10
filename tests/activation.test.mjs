@@ -122,6 +122,9 @@ function createFakeVscode({ settings = {} } = {}) {
           appendLine(line) {
             state.output.push(line);
           },
+          show() {
+            state.outputShown = true;
+          },
           dispose() {}
         };
       },
@@ -133,12 +136,19 @@ function createFakeVscode({ settings = {} } = {}) {
         state.errors.push(message);
         state.errorActions ??= [];
         state.errorActions.push(actions);
+        // Тест может придержать диалог (errorGate), чтобы проверить состояние
+        // до нажатия кнопки, и только потом ответить (state.errorAction).
+        if (state.errorGate !== undefined) {
+          await state.errorGate;
+        }
         const action = state.errorAction;
         state.errorAction = undefined;
         return action;
       },
-      async showWarningMessage(message) {
+      async showWarningMessage(message, ...actions) {
         state.messages.push(message);
+        state.warningActions ??= [];
+        state.warningActions.push(actions);
         return undefined;
       },
       async showQuickPick(items) {
@@ -615,6 +625,90 @@ test('активация: без открытой папки lifecycle не со
   assert.equal(extension.getDshRuntime(), undefined);
   assert.equal(state.errors.length, 0);
   extension.deactivate();
+});
+
+test('#039: таймаут initialize — failed с действиями, статус-бар, повтор из UI', async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), 'dsh-activation-init-timeout-'));
+  const previousDelay = process.env.FAKE_ACP_INIT_DELAY;
+  const previousStderr = process.env.FAKE_ACP_INIT_STDERR;
+  process.env.FAKE_ACP_INIT_DELAY = '60000';
+  process.env.FAKE_ACP_INIT_STDERR = 'boot: тест таймаута initialize';
+  const { fake, state } = createFakeVscode({
+    settings: {
+      'dsh.executablePath': path.resolve('tests/fixtures/fake-acp-runtime.mjs'),
+      'dsh.profile': 'acp',
+      // Настраиваемый таймаут: 500 мс вместо жёстких 30 с (#039).
+      'dsh.runtime.initializeTimeoutMs': 500,
+      'dsh.workspace.graceMinutes': 0
+    }
+  });
+  state.workspaceFolders = [{ name: 'ws', index: 0, uri: { fsPath: workspace } }];
+  // Диалог придерживаем, чтобы проверить failed-состояние до нажатия кнопки;
+  // затем «Повторить» перезапускает рантайм, второй диалог — без ответа.
+  let releaseDialog;
+  state.errorGate = new Promise((resolve) => {
+    releaseDialog = resolve;
+  });
+  const extension = loadExtensionWithFakeVscode(fake);
+  try {
+    extension.activate({
+      subscriptions: [],
+      globalState: { get: () => undefined, update: async () => undefined }
+    });
+    const deadline = Date.now() + 10_000;
+    while (Date.now() < deadline && state.errors.length === 0) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    assert.ok(state.errors.length > 0, 'ошибка запуска показана в UI');
+    const message = state.errors[0];
+    assert.match(message, /initialize/);
+    assert.match(message, /initializeTimeoutMs=500/);
+    assert.match(message, /cwd=/);
+    assert.match(message, /boot: тест таймаута initialize/);
+    assert.deepEqual(state.errorActions[0], ['Повторить', 'Открыть лог', 'Указать путь']);
+    assert.match(state.statusBar.text, /failed/);
+    assert.ok(
+      state.output.some((line) => /DSH stderr:/.test(line)),
+      'stderr процесса в логе'
+    );
+
+    // «Повторить» из диалога поднимает рантайм заново (тот же timeout).
+    state.errorAction = 'Повторить';
+    state.errorGate = undefined;
+    releaseDialog();
+    const retryDeadline = Date.now() + 10_000;
+    while (
+      Date.now() < retryDeadline &&
+      (state.output.filter((line) => /ACP: запуск/.test(line)).length < 2 ||
+        state.errors.length < 2)
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    assert.ok(
+      state.output.filter((line) => /ACP: запуск/.test(line)).length >= 2,
+      'кнопка Повторить перезапускает рантайм'
+    );
+    assert.ok(state.errors.length >= 2, 'повторный таймаут снова показан пользователю');
+    const failedDeadline = Date.now() + 5000;
+    while (Date.now() < failedDeadline && !/failed/.test(state.statusBar.text)) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    assert.match(state.statusBar.text, /failed/);
+  } finally {
+    releaseDialog?.();
+    await extension.deactivate();
+    if (previousDelay === undefined) {
+      delete process.env.FAKE_ACP_INIT_DELAY;
+    } else {
+      process.env.FAKE_ACP_INIT_DELAY = previousDelay;
+    }
+    if (previousStderr === undefined) {
+      delete process.env.FAKE_ACP_INIT_STDERR;
+    } else {
+      process.env.FAKE_ACP_INIT_STDERR = previousStderr;
+    }
+    await rm(workspace, { recursive: true, force: true });
+  }
 });
 
 test('активация: рантайм #021 стартует из Extension Host, session.list/create, stop', async () => {

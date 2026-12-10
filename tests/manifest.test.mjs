@@ -62,6 +62,8 @@ const expectedSettings = {
   'dsh.executablePath': { type: 'string', default: 'dsh' },
   // Не из §9: профиль рантайма (#021), по умолчанию automation-only ACP.
   'dsh.profile': { type: 'string', default: 'acp' },
+  // Не из §9: таймаут initialize (#039), холодный старт больше 30 с.
+  'dsh.runtime.initializeTimeoutMs': { type: 'number', default: 90000 },
   'dsh.autoStart': { type: 'boolean', default: true },
   'dsh.defaultModel': { type: 'string', default: 'deepseek-chat' },
   'dsh.sandboxMode': {
