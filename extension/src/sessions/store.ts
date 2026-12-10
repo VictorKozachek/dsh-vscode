@@ -326,13 +326,18 @@ export class SessionStore {
           warnings.push(`${filePath}: не удалось разобрать сессию`);
           continue;
         }
-        const cachedTitle = await this.#cachedTitle(parsed.session.summary.id);
+        const cached = await this.#cachedMetadata(parsed.session.summary.id);
         const session =
-          cachedTitle === undefined
+          cached === undefined
             ? parsed.session
             : {
                 ...parsed.session,
-                summary: { ...parsed.session.summary, title: cachedTitle }
+                summary: {
+                  ...parsed.session.summary,
+                  ...(cached.title === undefined ? {} : { title: cached.title }),
+                  ...(cached.model === undefined ? {} : { model: cached.model }),
+                  ...(cached.preset === undefined ? {} : { preset: cached.preset })
+                }
               };
         this.#cache.set(filePath, {
           mtimeMs: stats.mtimeMs,
@@ -392,13 +397,26 @@ export class SessionStore {
     }
   }
 
-  async #cachedTitle(sessionId: string): Promise<string | undefined> {
+  /**
+   * Метаданные сессии из кэша приложения DSH (#025/#041): заголовок,
+   * выбранная модель (`rows.modelSelection.val.lastUsed.model`) и пресет
+   * (`rows.agentPreset.val`). Логика повторяет DSH, отдельного API нет.
+   */
+  async #cachedMetadata(sessionId: string): Promise<
+    | {
+        readonly title?: string | undefined;
+        readonly model?: string | undefined;
+        readonly preset?: string | undefined;
+      }
+    | undefined
+  > {
     const candidates = [
       sessionId,
       sessionId.replace(/^session-/, ''),
       `session-${sessionId.replace(/^session-/, '')}`
     ];
     for (const id of candidates) {
+      let rows: Record<string, unknown> | undefined;
       try {
         const parsed = JSON.parse(
           await this.#readFile(path.join(this.#cacheRoot, `${id}.json`)).then((buffer) =>
@@ -406,18 +424,41 @@ export class SessionStore {
           )
         ) as Record<string, unknown>;
         const record = parsed['record'] as Record<string, unknown> | undefined;
-        const rows = record?.['rows'] as Record<string, unknown> | undefined;
-        const title = (rows?.['title'] as { val?: unknown } | undefined)?.val;
-        if (typeof title === 'string' && title.trim() !== '') {
-          return title.trim();
-        }
-        const first = (rows?.['titleInput'] as { val?: { first?: { text?: unknown } } } | undefined)
-          ?.val?.first?.text;
-        if (typeof first === 'string' && first.trim() !== '') {
-          return first.trim();
-        }
+        rows = record?.['rows'] as Record<string, unknown> | undefined;
       } catch {
-        // кэша нет — остаётся title из лога/дата
+        // кэша нет — остаются данные из лога/дата
+        continue;
+      }
+      if (rows === undefined) {
+        continue;
+      }
+      const titleValue = (rows['title'] as { val?: unknown } | undefined)?.val;
+      const first = (rows['titleInput'] as { val?: { first?: { text?: unknown } } } | undefined)
+        ?.val?.first?.text;
+      const title =
+        typeof titleValue === 'string' && titleValue.trim() !== ''
+          ? titleValue.trim()
+          : typeof first === 'string' && first.trim() !== ''
+            ? first.trim()
+            : undefined;
+      const modelValue = (rows['modelSelection'] as
+        | { val?: { lastUsed?: { model?: unknown } | null } }
+        | undefined)?.val?.lastUsed?.model;
+      const model =
+        typeof modelValue === 'string' && modelValue.trim() !== ''
+          ? modelValue.trim()
+          : undefined;
+      const presetValue = (rows['agentPreset'] as { val?: unknown } | undefined)?.val;
+      const preset =
+        typeof presetValue === 'string' && presetValue.trim() !== ''
+          ? presetValue.trim()
+          : undefined;
+      if (title !== undefined || model !== undefined || preset !== undefined) {
+        return {
+          ...(title === undefined ? {} : { title }),
+          ...(model === undefined ? {} : { model }),
+          ...(preset === undefined ? {} : { preset })
+        };
       }
     }
     return undefined;

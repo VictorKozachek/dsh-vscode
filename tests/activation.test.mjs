@@ -804,6 +804,108 @@ test('активация: форма восстанавливает послед
   assert.equal(open.form.values.approval, 'never');
 });
 
+test('#041: диалог New Session получает список моделей рантайма', async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), 'dsh-activation-models-'));
+  const previousModels = process.env.FAKE_ACP_MODELS;
+  process.env.FAKE_ACP_MODELS = 'deepseek-chat,deepseek-flash';
+  const { fake, state } = createFakeVscode({
+    settings: {
+      'dsh.executablePath': path.resolve('tests/fixtures/fake-acp-runtime.mjs'),
+      'dsh.profile': 'acp',
+      'dsh.defaultModel': 'deepseek-chat',
+      'dsh.workspace.graceMinutes': 0
+    }
+  });
+  state.workspaceFolders = [{ name: 'models', index: 0, uri: { fsPath: workspace } }];
+  const extension = loadExtensionWithFakeVscode(fake);
+  try {
+    extension.activate({
+      subscriptions: [],
+      extensionUri: { path: '/ext', fsPath: '/ext', toString: () => 'file:///ext' },
+      globalState: { get: () => undefined, update: async () => undefined }
+    });
+    resolveChatView(state);
+    const deadline = Date.now() + 8000;
+    while (
+      Date.now() < deadline &&
+      !state.output.some((line) => line.includes('рантайм подключён'))
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    await state.commands.get('dsh.newSession')();
+    await tick();
+    const open = state.webviewMessages.find((message) => message.type === 'newSessionOpen');
+    assert.ok(open, 'форма New Session открыта');
+    assert.ok(open.form.models.includes('deepseek-flash'), 'модель рантайма в списке');
+    assert.ok(open.form.models.includes('deepseek-chat'));
+  } finally {
+    await extension.deactivate();
+    if (previousModels === undefined) {
+      delete process.env.FAKE_ACP_MODELS;
+    } else {
+      process.env.FAKE_ACP_MODELS = previousModels;
+    }
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test('#041: шапка панели получает модель активной сессии из рантайма', async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), 'dsh-activation-header-model-'));
+  const previousModels = process.env.FAKE_ACP_MODELS;
+  const previousModel = process.env.FAKE_ACP_MODEL;
+  process.env.FAKE_ACP_MODELS = 'deepseek-chat,deepseek-flash';
+  process.env.FAKE_ACP_MODEL = 'deepseek-flash';
+  const { fake, state } = createFakeVscode({
+    settings: {
+      'dsh.executablePath': path.resolve('tests/fixtures/fake-acp-runtime.mjs'),
+      'dsh.profile': 'acp',
+      'dsh.defaultModel': 'deepseek-chat',
+      'dsh.workspace.graceMinutes': 0
+    }
+  });
+  state.workspaceFolders = [{ name: 'header-model', index: 0, uri: { fsPath: workspace } }];
+  const extension = loadExtensionWithFakeVscode(fake);
+  try {
+    extension.activate({
+      subscriptions: [],
+      extensionUri: { path: '/ext', fsPath: '/ext', toString: () => 'file:///ext' },
+      globalState: { get: () => undefined, update: async () => undefined }
+    });
+    resolveChatView(state);
+    const deadline = Date.now() + 8000;
+    while (
+      Date.now() < deadline &&
+      !state.output.some((line) => line.includes('рантайм подключён'))
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    await state.webviewListeners.at(-1)({ kind: 'ready' });
+    await tick();
+    const panelState = state.webviewMessages
+      .filter((message) => message.type === 'state')
+      .at(-1);
+    assert.ok(panelState, 'состояние панели отправлено');
+    assert.equal(
+      panelState.state.model,
+      'deepseek-flash',
+      'не глобальный dsh.defaultModel (deepseek-chat)'
+    );
+  } finally {
+    await extension.deactivate();
+    if (previousModels === undefined) {
+      delete process.env.FAKE_ACP_MODELS;
+    } else {
+      process.env.FAKE_ACP_MODELS = previousModels;
+    }
+    if (previousModel === undefined) {
+      delete process.env.FAKE_ACP_MODEL;
+    } else {
+      process.env.FAKE_ACP_MODEL = previousModel;
+    }
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
 test('инспектор контекста: реальные правила и Reload Context без рестарта', async () => {
   const { mkdtemp, writeFile, rm } = await import('node:fs/promises');
   const os = await import('node:os');
