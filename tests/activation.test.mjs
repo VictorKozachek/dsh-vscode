@@ -494,7 +494,9 @@ test('#030: openInApp ловит отказ ОС открыть приложен
 });
 
 test('активация: статус-бар показывает имя открытой папки', async () => {
-  const { fake, state } = createFakeVscode();
+  const { fake, state } = createFakeVscode({
+    settings: { 'dsh.executablePath': path.resolve('tests/fixtures/fake-acp-runtime.mjs') }
+  });
   const extension = loadExtensionWithFakeVscode(fake);
   const context = { subscriptions: [] };
 
@@ -517,6 +519,13 @@ test('активация: статус-бар показывает имя отк
   state.workspaceFolders = [{ name: 'other-project', index: 0 }];
   for (const listener of state.changeListeners) {
     listener({ added: [], removed: [] });
+  }
+  for (
+    let attempt = 0;
+    attempt < 200 && !/^DSH · other-project · /.test(state.statusBar.text);
+    attempt += 1
+  ) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
   }
   assert.match(state.statusBar.text, /^DSH · other-project · /);
 
