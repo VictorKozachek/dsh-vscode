@@ -54,8 +54,8 @@ function createSessions(initial = { sessionId: 'sess-a', title: 'Сессия A'
       listeners.set(event, set);
       return { dispose: () => set.delete(listener) };
     },
-    switchTo(sessionId, title = 'Сессия B') {
-      snapshot = { sessionId, title, status: 'active' };
+    switchTo(sessionId, title = 'Сессия B', model = undefined) {
+      snapshot = { sessionId, title, status: 'active', ...(model === undefined ? {} : { model }) };
       for (const listener of listeners.get('sessionChanged') ?? []) {
         listener(snapshot);
       }
@@ -69,13 +69,14 @@ function createSessions(initial = { sessionId: 'sess-a', title: 'Сессия A'
   };
 }
 
-function createController(bridge, sessions) {
+function createController(bridge, sessions, extra = {}) {
   const posts = [];
   const controller = new ChatController({
     bridge,
     getSessionId: () => sessions.getSnapshot().sessionId,
     post: (message) => posts.push(message),
-    sessions
+    sessions,
+    ...extra
   });
   return { controller, posts };
 }
@@ -348,4 +349,56 @@ test('syncNow: шапка получает читаемое имя, id сесс�
   assert.ok(!session.session.title.includes('session-'));
   const draft = posts.filter((message) => message.type === 'composerDraft').at(-1);
   assert.equal(draft.text, '', 'id сессии не должен быть черновиком');
+});
+
+
+test('#041: шапка получает модель активной сессии при переключении', async () => {
+  const bridge = createBridge();
+  const sessions = createSessions();
+  const { controller, posts } = createController(bridge, sessions, {
+    panelState: () => ({
+      workspaceName: 'ws',
+      model: sessions.getSnapshot().model ?? 'default-model',
+      sandboxMode: 'workspace-write',
+      locale: 'ru'
+    })
+  });
+
+  posts.length = 0;
+  sessions.switchTo('sess-b', 'Сессия B', 'deepseek-flash');
+  await new Promise((resolve) => setImmediate(resolve));
+
+  const chatSession = posts.find((message) => message.type === 'chatSession');
+  assert.equal(chatSession.session.model, 'deepseek-flash');
+  const state = posts.find((message) => message.type === 'state');
+  assert.ok(state, 'состояние шапки обновлено');
+  assert.equal(state.state.model, 'deepseek-flash');
+  assert.equal(state.state.status, 'idle');
+
+  posts.length = 0;
+  sessions.switchTo('sess-a', 'Сессия A', 'deepseek-v4-flash');
+  await new Promise((resolve) => setImmediate(resolve));
+  const nextState = posts.find((message) => message.type === 'state');
+  assert.equal(nextState.state.model, 'deepseek-v4-flash', 'модель обновилась без перезагрузки');
+  controller.dispose();
+});
+
+test('#041: без модели сессии шапка получает дефолт (fallback)', async () => {
+  const bridge = createBridge();
+  const sessions = createSessions();
+  const { controller, posts } = createController(bridge, sessions, {
+    panelState: () => ({
+      workspaceName: 'ws',
+      model: sessions.getSnapshot().model ?? 'default-model',
+      sandboxMode: 'workspace-write',
+      locale: 'ru'
+    })
+  });
+
+  posts.length = 0;
+  sessions.switchTo('sess-b', 'Сессия B');
+  await new Promise((resolve) => setImmediate(resolve));
+  const state = posts.find((message) => message.type === 'state');
+  assert.equal(state.state.model, 'default-model');
+  controller.dispose();
 });

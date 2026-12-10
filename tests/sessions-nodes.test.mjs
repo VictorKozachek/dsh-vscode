@@ -53,3 +53,27 @@ test('узлы: ready отдаёт группы, активная уже пер�
   assert.equal(nodes[0].kind, 'group');
   assert.equal(nodes[0].group.items[0].contextValue, 'dshSession.active');
 });
+
+test('#040: notice в ready — кликабельная подсказка (показать роли/поиск)', () => {
+  const nodes = buildSessionsNodes({
+    kind: 'ready',
+    groups: [],
+    activeSessionId: null,
+    filter: 'mine',
+    mineCount: 0,
+    roleCount: 2,
+    notice: {
+      label: 'Показать сессии ролей (2)',
+      themeIcon: 'eye',
+      command: { command: 'dsh.sessions.toggleRoles', title: 'Показать сессии ролей' }
+    }
+  });
+  assert.equal(nodes.length, 1);
+  assert.equal(nodes[0].kind, 'message');
+  assert.equal(nodes[0].label, 'Показать сессии ролей (2)');
+  assert.equal(nodes[0].themeIcon, 'eye');
+  assert.deepEqual(nodes[0].command, {
+    command: 'dsh.sessions.toggleRoles',
+    title: 'Показать сессии ролей'
+  });
+});

@@ -194,6 +194,23 @@
         "category": "DSH"
       },
       {
+        "command": "dsh.sessions.search",
+        "title": "Поиск сессий",
+        "category": "DSH",
+        "icon": "$(search)"
+      },
+      {
+        "command": "dsh.sessions.toggleRoles",
+        "title": "Показать/Скрыть сессии ролей",
+        "category": "DSH",
+        "icon": "$(eye)"
+      },
+      {
+        "command": "dsh.sessions.openPanel",
+        "title": "Open Sessions Panel",
+        "category": "DSH"
+      },
+      {
         "command": "dsh.sync.diagnostics",
         "title": "Sync Diagnostics",
         "category": "DSH"
@@ -211,6 +228,12 @@
           "type": "string",
           "default": "acp",
           "description": "Профиль DSH-рантайма: acp (automation-only JSON-RPC stdio) или web (HTTP GUI)."
+        },
+        "dsh.runtime.initializeTimeoutMs": {
+          "type": "number",
+          "default": 90000,
+          "minimum": 1000,
+          "description": "Сколько миллисекунд ждать handshake ACP (initialize) при запуске DSH. Большие воркспейсы и несколько окон VS Code стартуют дольше 30 с — дефолт 90 000."
         },
         "dsh.autoStart": {
           "type": "boolean",
@@ -312,6 +335,31 @@
           ],
           "default": "onSessionSelect",
           "description": "Открывать большой чат в редакторе: при выборе сессии, всегда или вручную"
+        },
+        "dsh.kanban.pluginPath": {
+          "type": "string",
+          "default": "",
+          "description": "Локальный путь к каталогу dsh-kanban (например ~/projects/dsh-kanban/dsh-kanban). Приоритетнее npm-пакета; если пусто — расширение предложит склонировать github.com/VictorKozachek/dsh-kanban."
+        },
+        "dsh.kanban.pluginPackage": {
+          "type": "string",
+          "default": "",
+          "description": "Имя опубликованного пакета dsh-kanban для установки (когда он появится в npm). Чужой npm-пакет dsh-kanban не устанавливается: используйте pluginPath."
+        },
+        "dsh.sessions.filter": {
+          "type": "string",
+          "enum": [
+            "mine",
+            "all",
+            "roles-only"
+          ],
+          "enumDescriptions": [
+            "Только свои сессии (standard/без роли), сессии ролей скрыты.",
+            "Все сессии воркспейса: и свои, и роли.",
+            "Только сессии ролей и агентов (worker/reviewer/verifier/…)."
+          ],
+          "default": "mine",
+          "description": "Что показывать в панели Sessions: свои сессии, все или только роли/агенты."
         }
       }
     },
@@ -343,6 +391,16 @@
           "command": "dsh.openChat",
           "when": "view == dsh.chat",
           "group": "navigation"
+        },
+        {
+          "command": "dsh.sessions.search",
+          "when": "view == dsh.sessions",
+          "group": "navigation@3"
+        },
+        {
+          "command": "dsh.sessions.toggleRoles",
+          "when": "view == dsh.sessions",
+          "group": "navigation@4"
         }
       ],
       "view/item/context": [

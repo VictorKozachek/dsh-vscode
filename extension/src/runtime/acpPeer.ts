@@ -13,12 +13,27 @@ import type { Readable, Writable } from 'node:stream';
 export class AcpError extends Error {
   readonly code: number;
   readonly data: unknown;
+  /** Запрос не уложился в таймаут (`request` в `AcpPeer`). */
+  readonly timeout: boolean;
+  /** Метод, который ждали (для типизированной обработки таймаута initialize). */
+  readonly method: string | undefined;
 
-  constructor(message: string, options: { code?: number; data?: unknown; cause?: unknown } = {}) {
+  constructor(
+    message: string,
+    options: {
+      code?: number;
+      data?: unknown;
+      cause?: unknown;
+      timeout?: boolean;
+      method?: string;
+    } = {}
+  ) {
     super(message, options.cause === undefined ? undefined : { cause: options.cause });
     this.name = 'AcpError';
     this.code = options.code ?? -32000;
     this.data = options.data;
+    this.timeout = options.timeout === true;
+    this.method = options.method;
   }
 }
 
@@ -86,7 +101,13 @@ export class AcpPeer {
 
     return new Promise<unknown>((resolve, reject) => {
       const timer = setTimeout(() => {
-        this.#finish(id, new AcpError(`таймаут запроса ${method} (${String(timeoutMs)} мс)`));
+        this.#finish(
+          id,
+          new AcpError(`таймаут запроса ${method} (${String(timeoutMs)} мс)`, {
+            timeout: true,
+            method
+          })
+        );
       }, timeoutMs);
 
       this.#pending.set(id, { method, resolve, reject, timer });

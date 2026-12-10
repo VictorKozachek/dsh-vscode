@@ -110,7 +110,9 @@ test('источник сливает ACP и хранилище, fallback отк
     source,
     view: { render: (state) => states.push(state) },
     schedule: () => ({}),
-    cancel: () => undefined
+    cancel: () => undefined,
+    // Слияние проверяем без фильтра ролей (#040): у сессии из хранилища preset cordis.
+    getFilter: () => 'all'
   });
   await controller.refresh();
   const ready = states.at(-1);
