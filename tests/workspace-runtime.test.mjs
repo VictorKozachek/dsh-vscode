@@ -286,3 +286,59 @@ test('ACP terminal/*: агент получает вывод и код возв�
     registry.dispose?.();
   }
 });
+
+test('#041: ChatSessionsPort отдаёт реальную модель сессии из ACP configOptions', async () => {
+  const registry = new WorkspaceRegistry({ registryDir: path.join(tmpRoot, 'registry-real-model') });
+  const folder = await makeFolder('real-model');
+  const posts = [];
+  const runtime = createRuntime(folder, registry, posts, {
+    defaultModel: 'deepseek-chat',
+    runtimeOptions: {
+      shutdownGraceMs: 500,
+      env: {
+        ...process.env,
+        FAKE_ACP_MODELS: 'deepseek-chat,deepseek-flash',
+        FAKE_ACP_MODEL: 'deepseek-chat'
+      }
+    }
+  });
+  try {
+    const created = await runtime.sessions.create({ title: 'model', model: 'deepseek-flash' });
+    assert.equal(created.model, 'deepseek-flash', 'модель из рантайма, а не настройка');
+    assert.deepEqual(runtime.availableModels, ['deepseek-chat', 'deepseek-flash']);
+
+    runtime.chat.syncNow();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const sessionMessage = posts.filter((message) => message.type === 'chatSession').at(-1);
+    assert.equal(sessionMessage.session.model, 'deepseek-flash');
+  } finally {
+    await runtime.dispose();
+    registry.dispose?.();
+  }
+});
+
+test('#041: без модели от рантайма — fallback на dsh.defaultModel и лог «model: default»', async () => {
+  const registry = new WorkspaceRegistry({ registryDir: path.join(tmpRoot, 'registry-fallback-model') });
+  const folder = await makeFolder('fallback-model');
+  const posts = [];
+  const lines = [];
+  const runtime = createRuntime(folder, registry, posts, {
+    defaultModel: 'deepseek-v4',
+    log: (line) => lines.push(line)
+  });
+  try {
+    await runtime.sessions.create({ title: 'fallback' });
+    assert.equal(runtime.sessions.state.model, null, 'не выдумываем модель');
+    runtime.chat.syncNow();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const sessionMessage = posts.filter((message) => message.type === 'chatSession').at(-1);
+    assert.equal(sessionMessage.session.model, 'deepseek-v4');
+    assert.ok(
+      lines.some((line) => /model: default \(deepseek-v4\)/.test(line)),
+      'fallback залогирован как default'
+    );
+  } finally {
+    await runtime.dispose();
+    registry.dispose?.();
+  }
+});

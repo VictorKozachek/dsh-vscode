@@ -28,6 +28,14 @@ if (typeof startupStderr === 'string' && startupStderr !== '') {
 }
 
 const logPath = process.env.FAKE_ACP_LOG;
+const modelList = (process.env.FAKE_ACP_MODELS ?? '')
+  .split(',')
+  .map((item) => item.trim())
+  .filter((item) => item !== '');
+let currentModel =
+  (process.env.FAKE_ACP_MODEL ?? '').trim() !== ''
+    ? process.env.FAKE_ACP_MODEL.trim()
+    : (modelList[0] ?? '');
 let nextSession = 1;
 let pendingPrompt;
 let pendingPermission;
@@ -58,6 +66,27 @@ function respondError(id, code, message) {
 
 function notify(method, params) {
   process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', method, params })}\n`);
+}
+
+/** ACP `configOptions` с моделями (#041): текущая + плоский список. */
+function modelConfigOptions() {
+  if (modelList.length === 0) {
+    return [];
+  }
+  const values = modelList.map((model) => ({
+    value: JSON.stringify(['fake-provider', model]),
+    name: model
+  }));
+  return [
+    {
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select',
+      currentValue: JSON.stringify(['fake-provider', currentModel]),
+      options: [{ group: 'fake-provider', name: 'Fake', options: values }]
+    }
+  ];
 }
 
 const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
@@ -162,13 +191,32 @@ lines.on('line', (line) => {
     case 'session/new': {
       const sessionId = `sess-${String(nextSession)}`;
       nextSession += 1;
-      respond(message.id, { sessionId, configOptions: [] });
+      respond(message.id, { sessionId, configOptions: modelConfigOptions() });
       return;
     }
 
     case 'session/resume':
-      respond(message.id, { configOptions: [] });
+      respond(message.id, { configOptions: modelConfigOptions() });
       return;
+
+    case 'session/set_config_option': {
+      const value = typeof params.value === 'string' ? params.value : '';
+      if (params.configId === 'model' && value !== '') {
+        try {
+          const parsed = JSON.parse(value);
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            const model = parsed[parsed.length - 1];
+            if (typeof model === 'string' && model !== '') {
+              currentModel = model;
+            }
+          }
+        } catch {
+          currentModel = value;
+        }
+      }
+      respond(message.id, { configOptions: modelConfigOptions() });
+      return;
+    }
 
     case 'session/close':
       respond(message.id, {});

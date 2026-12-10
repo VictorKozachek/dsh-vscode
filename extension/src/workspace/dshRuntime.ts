@@ -28,7 +28,7 @@ import { TerminalBridge, type TerminalSession } from '../terminal/terminalBridge
 import { diagnosticsPayload, type DiagnosticsReport } from '../diagnostics/collector';
 import { SessionManager, type SessionSnapshot } from '../sessions/sessionManager';
 import { createRegistrySessionPersistence } from '../sessions/registryPersistence';
-import type { ExtensionMessage } from '../views/chatHtml';
+import type { ChatPanelStateDto, ExtensionMessage } from '../views/chatHtml';
 import type { WorkspaceRegistry } from './registry';
 import type { WorkspaceFolderRef, WorkspaceRuntime } from './lifecycle';
 
@@ -58,6 +58,8 @@ export interface DshWorkspaceRuntimeOptions {
   readonly createDiffEditor?: (() => DiffEditorPort) | undefined;
   /** Активен ли воркспейс: события чужих воркспейсов отбрасываются. */
   readonly isActive?: (() => boolean) | undefined;
+  /** Состояние шапки панели для обновления модели при смене сессии (#041). */
+  readonly panelState?: (() => Omit<ChatPanelStateDto, 'status'>) | undefined;
   /** Подмена опций ACP-рантайма — для интеграционных тестов. */
   readonly runtimeOptions?: Partial<AcpRuntimeOptions> | undefined;
   /** Состояние ACP-рантайма (статус-бар/версии #021). */
@@ -95,6 +97,8 @@ export class DshWorkspaceRuntime implements WorkspaceRuntime {
   #contextPack: unknown;
   #defaultModel: string | undefined;
   #defaultPreset: string | undefined;
+  /** Сессии, для которых уже залогирован fallback «model: default» (#041). */
+  readonly #defaultModelLogged = new Set<string>();
   #approvalCounter = 0;
 
   constructor(options: DshWorkspaceRuntimeOptions) {
@@ -249,7 +253,8 @@ export class DshWorkspaceRuntime implements WorkspaceRuntime {
           void options.post(message);
         }
       },
-      logger: options.log
+      logger: options.log,
+      ...(options.panelState === undefined ? {} : { panelState: options.panelState })
     });
 
     if (options.createDiffEditor !== undefined) {
@@ -289,6 +294,11 @@ export class DshWorkspaceRuntime implements WorkspaceRuntime {
 
   get processCount(): number {
     return this.#bridge.processId === undefined ? 0 : 1;
+  }
+
+  /** Модели рантайма для диалога New Session (#041); может быть пусто. */
+  get availableModels(): readonly string[] {
+    return this.#sessions.availableModels;
   }
 
   get state(): string {
@@ -366,13 +376,16 @@ export class DshWorkspaceRuntime implements WorkspaceRuntime {
   }
 
   #sessionsPort(): ChatSessionsPort {
-    const snapshot = (value: SessionSnapshot) => ({
-      sessionId: value.sessionId,
-      title: value.title,
-      status: value.status,
-      ...(this.#defaultModel === undefined ? {} : { model: this.#defaultModel }),
-      ...(this.#defaultPreset === undefined ? {} : { preset: this.#defaultPreset })
-    });
+    const snapshot = (value: SessionSnapshot) => {
+      const model = value.model ?? this.#modelFallback(value.sessionId);
+      return {
+        sessionId: value.sessionId,
+        title: value.title,
+        status: value.status,
+        ...(model === undefined ? {} : { model }),
+        ...(this.#defaultPreset === undefined ? {} : { preset: this.#defaultPreset })
+      };
+    };
     return {
       getSnapshot: () => snapshot(this.#sessions.state),
       getDraft: () => this.#sessions.getDraft(),
@@ -384,6 +397,26 @@ export class DshWorkspaceRuntime implements WorkspaceRuntime {
           }
         })
     };
+  }
+
+  /**
+   * Fallback модели, если рантайм её не сообщил (#041): дефолт настроек, но в
+   * лог пишем «model: default», чтобы не выдавать его за модель сессии.
+   */
+  #modelFallback(sessionId: string | null): string | undefined {
+    if (this.#defaultModel === undefined) {
+      return undefined;
+    }
+    const key = sessionId ?? '<none>';
+    if (!this.#defaultModelLogged.has(key)) {
+      this.#defaultModelLogged.add(key);
+      this.#log(
+        sessionId === null
+          ? `chat: model: default (${this.#defaultModel}) — активной сессии нет`
+          : `chat: model: default (${this.#defaultModel}) — сессия ${sessionId} не сообщила модель`
+      );
+    }
+    return this.#defaultModel;
   }
 }
 

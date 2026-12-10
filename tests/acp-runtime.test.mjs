@@ -650,3 +650,70 @@ test('#039 review: таймаут AcpPeer — типизированный пр�
     peer.dispose(new Error('done'));
   }
 });
+
+test('#041: session.create берёт модель из ACP configOptions и применяет выбор диалога', async () => {
+  const logFile = path.join(tmpRoot, `models-${String(Date.now())}.log`);
+  const { runtime } = await harness({
+    FAKE_ACP_MODELS: 'deepseek-chat,deepseek-flash',
+    FAKE_ACP_MODEL: 'deepseek-chat',
+    FAKE_ACP_LOG: logFile
+  });
+  try {
+    await runtime.start();
+    // До create/resume список моделей неизвестен: ACP отдаёт его только с сессией.
+    assert.deepEqual(runtime.availableModels, []);
+
+    const created = await runtime.request('session.create', {
+      workspaceId: 'ws-1',
+      model: 'deepseek-flash'
+    });
+    assert.equal(runtime.sessionModel(created.sessionId), 'deepseek-flash');
+    assert.deepEqual(runtime.availableModels, ['deepseek-chat', 'deepseek-flash']);
+    const log = await readFile(logFile, 'utf8');
+    assert.match(log, /session\/set_config_option/);
+
+    const listed = await runtime.request('session.list', { workspaceId: 'ws-1' });
+    const existing = listed.sessions.find((session) => session.id === 'sess-existing');
+    assert.equal(existing.model, undefined, 'чужой сессии модель не выдумывается');
+  } finally {
+    await runtime.dispose();
+  }
+});
+
+test('#041: session.resume отдаёт модель сессии из configOptions', async () => {
+  const { runtime } = await harness({
+    FAKE_ACP_MODELS: 'deepseek-chat,deepseek-v4-flash',
+    FAKE_ACP_MODEL: 'deepseek-v4-flash'
+  });
+  try {
+    await runtime.start();
+    const resumed = await runtime.request('session.resume', { sessionId: 'sess-1' });
+    assert.equal(resumed.session.model, 'deepseek-v4-flash');
+    assert.equal(runtime.sessionModel('sess-1'), 'deepseek-v4-flash');
+    assert.deepEqual(runtime.availableModels, ['deepseek-chat', 'deepseek-v4-flash']);
+  } finally {
+    await runtime.dispose();
+  }
+});
+
+test('#041: неизвестная модель не отправляется в set_config_option, остаётся модель рантайма', async () => {
+  const logFile = path.join(tmpRoot, `models-ghost-${String(Date.now())}.log`);
+  const { runtime, lines } = await harness({
+    FAKE_ACP_MODELS: 'deepseek-chat,deepseek-flash',
+    FAKE_ACP_MODEL: 'deepseek-chat',
+    FAKE_ACP_LOG: logFile
+  });
+  try {
+    await runtime.start();
+    const created = await runtime.request('session.create', {
+      workspaceId: 'ws-1',
+      model: 'ghost-model'
+    });
+    assert.equal(runtime.sessionModel(created.sessionId), 'deepseek-chat');
+    const log = await readFile(logFile, 'utf8');
+    assert.doesNotMatch(log, /session\/set_config_option/);
+    assert.match(lines.join('\n'), /модель ghost-model не найдена в списке рантайма/);
+  } finally {
+    await runtime.dispose();
+  }
+});
