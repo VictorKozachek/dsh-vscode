@@ -9,8 +9,10 @@ import {
   notifySessionsManagerChanged,
   notifyStoredSessionsChanged,
   openSessionHistory,
-  registerSessionsView
+  registerSessionsView,
+  updateSessionHistory
 } from './views/sessionsView';
+import { LiveSessionLog } from './sync/liveLog';
 import { SessionStore } from './sessions/store';
 import type { ChatPanelStateDto, SessionsGroupDto } from './views/chatHtml';
 import {
@@ -167,6 +169,7 @@ let chatViewProvider: ChatViewProvider | undefined;
 let extensionContext: vscode.ExtensionContext | undefined;
 let bundledRuntimePath: string | undefined;
 const sessionStore = new SessionStore();
+const liveMirrors = new Map<string, { log: LiveSessionLog; text: string }>();
 let chatEditor: ChatEditorController | undefined;
 let globalStorageRuntimePath: string | undefined;
 let onboardingMemento: vscode.Memento | undefined;
@@ -197,10 +200,19 @@ let runtimeFailureShown = false;
  * До этого команды сессий честно сообщают, что мост не подключён.
  */
 let sessionManager: SessionManager | null = null;
+let sessionMirrorSubscription: { dispose(): void } | undefined;
 
 /** Подключить менеджер сессий (вызывает #011 после старта моста). */
 export function setSessionManager(manager: SessionManager | null): void {
   sessionManager = manager;
+  sessionMirrorSubscription?.dispose();
+  sessionMirrorSubscription = undefined;
+  if (manager !== null) {
+    // Переключение активной сессии: новый live-tailer для чат-зеркала.
+    sessionMirrorSubscription = manager.on('sessionChanged', () => {
+      void startLiveMirrorForActiveSession();
+    });
+  }
   // Панель Sessions подписывается на события только что появившегося менеджера.
   notifySessionsManagerChanged();
   // Панель чата могла восстановиться до менеджера — повторяем resume.
@@ -611,6 +623,7 @@ export function activate(context: vscode.ExtensionContext): void {
     // Статус/версии #021 — от активного lifecycle-рантайма; старый не
     // закрываем — его держит grace period lifecycle.
     dshRuntime = runtime.acpRuntime;
+  void startLiveMirrorForActiveSession();
     activeRuntime = runtime;
     contextInspector?.setPack((runtime.contextPack ?? null) as ContextPack | null);
     updateStatusBarRuntime(runtime.acpRuntime.state);
@@ -720,6 +733,7 @@ export function activate(context: vscode.ExtensionContext): void {
           .map((message) => `${message.role === 'user' ? 'Пользователь' : 'Ассистент'}: ${message.text}`)
           .join('\n\n');
         await openSessionHistory(sessionId, text);
+        await startLiveMirror(sessionId, text);
       },
       onSessionSelected: async () => {
         const mode = vscode.workspace
@@ -732,12 +746,15 @@ export function activate(context: vscode.ExtensionContext): void {
   });
   context.subscriptions.push(sessionsViewHandle);
 
+
+
   void refreshWorkspaceIdentity();
   void runOnboarding();
   const stopSessionStoreWatch = sessionStore.watch(
     () => {
       notifyStoredSessionsChanged();
       void refreshWorkspaceSync();
+      void pollLiveMirrors();
     },
     300,
     vscode.workspace.workspaceFolders?.[0]?.uri?.fsPath
@@ -770,6 +787,9 @@ export function activate(context: vscode.ExtensionContext): void {
 export async function deactivate(): Promise<void> {
   // Рантаймы закрывает lifecycle.disposeAsync (teardownAll).
   dshRuntime = undefined;
+  liveMirrors.clear();
+  sessionMirrorSubscription?.dispose();
+  sessionMirrorSubscription = undefined;
   await workspaceLifecycle?.disposeAsync();
   workspaceLifecycle = undefined;
   statusBarItem?.dispose();
@@ -1676,6 +1696,59 @@ async function refreshWorkspaceSync(): Promise<void> {
   outputChannel?.appendLine(`sync: ${syncDiagnostics(snapshot).replaceAll('\n', '; ')}`);
 }
 
+/** Следить за логом активной сессии, даже если транскрипт не открыт. */
+async function startLiveMirrorForActiveSession(): Promise<void> {
+  const sessionId = sessionManager?.state.sessionId;
+  if (sessionId === null || sessionId === undefined) {
+    return;
+  }
+  const normalized = sessionId.replace(/^session-/, '');
+  if (liveMirrors.has(normalized)) {
+    return;
+  }
+  await startLiveMirror(normalized, '');
+}
+
+/** Начать live-tail лога открытого read-only транскрипта (#034). */
+async function startLiveMirror(sessionId: string, text: string): Promise<void> {
+  const workspacePath = vscode.workspace.workspaceFolders?.[0]?.uri?.fsPath;
+  if (workspacePath === undefined) {
+    return;
+  }
+  const filePath = await sessionStore.sessionFile(workspacePath, sessionId);
+  if (filePath === null) {
+    return;
+  }
+  const log = new LiveSessionLog({
+    filePath,
+    sessionId,
+    readFile: (pathToRead) => readFile(pathToRead),
+    stat: async (pathToStat) => ({ size: (await stat(pathToStat)).size })
+  });
+  await log.start();
+  liveMirrors.set(sessionId.replace(/^session-/, ''), { log, text });
+}
+
+/** Дописать новые сообщения приложения в открытые транскрипты. */
+async function pollLiveMirrors(): Promise<void> {
+  for (const [sessionId, mirror] of liveMirrors) {
+    const messages = await mirror.log.poll().catch(() => []);
+    if (messages.length === 0) {
+      continue;
+    }
+    for (const message of messages) {
+      activeRuntime?.chat.appendExternalMessage(sessionId, message.role, message.text);
+    }
+    const appended = messages
+      .map(
+        (message) =>
+          `${message.role === 'user' ? 'Пользователь' : 'Ассистент'}: ${message.text}`
+      )
+      .join('\n\n');
+    mirror.text = mirror.text === '' ? appended : `${mirror.text}\n\n${appended}`;
+    updateSessionHistory(sessionId, mirror.text);
+  }
+}
 
 /**
  * DTO списка сессий для webview-панели (#026): ACP `SessionManager` + сессии
