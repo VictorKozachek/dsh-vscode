@@ -29,6 +29,8 @@ const expectedCommands = {
  */
 const extraCommands = {
   'dsh.pruneWorkspaces': 'DSH: Prune Workspaces',
+  // #028: автономная установка pinned-рантайма.
+  'dsh.installRuntime': 'DSH: Install Runtime',
   // #022: панель Sessions и её действия.
   'dsh.sessions.create': 'DSH: Create Session',
   'dsh.sessions.refresh': 'DSH: Refresh Sessions',
@@ -67,6 +69,9 @@ const expectedSettings = {
   'dsh.profile': { type: 'string', default: 'acp' },
   // Не из §9: таймаут initialize (#039), холодный старт больше 30 с.
   'dsh.runtime.initializeTimeoutMs': { type: 'number', default: 90000 },
+  // #028: источник и контрольная сумма архива рантайма.
+  'dsh.runtime.downloadUrl': { type: 'string', default: '' },
+  'dsh.runtime.checksum': { type: 'string', default: '' },
   'dsh.autoStart': { type: 'boolean', default: true },
   'dsh.defaultModel': { type: 'string', default: 'deepseek-chat' },
   'dsh.sandboxMode': {

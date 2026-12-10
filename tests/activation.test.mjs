@@ -453,6 +453,7 @@ test('активация: все команды каркаса зарегист�
   const commandIds = [...state.commands.keys()].sort();
   assert.deepEqual(commandIds, [
     'dsh.choosePrimaryWorkspace',
+    'dsh.installRuntime',
     'dsh.kanban.openBoard',
     'dsh.kanban.openCard',
     'dsh.kanban.refresh',

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, realpath, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { register } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
@@ -340,5 +340,30 @@ test('#041: без модели от рантайма — fallback на dsh.defa
   } finally {
     await runtime.dispose();
     registry.dispose?.();
+  }
+});
+
+
+test('#028: bundledRuntimePath доходит до AcpRuntime и запускается', async () => {
+  const registry = new WorkspaceRegistry({ registryDir: path.join(tmpRoot, 'registry-bundled') });
+  const folder = await makeFolder('bundled');
+  const bundledDir = await mkdtemp(path.join(tmpRoot, 'bundled-'));
+  const bundled = path.join(bundledDir, 'bin.js');
+  await writeFile(bundled, await readFile(FIXTURE, 'utf8'));
+  await writeFile(
+    path.join(bundledDir, 'package.json'),
+    JSON.stringify({ name: '@deepseek-ai/dsh', version: '0.2.2-rc.1' })
+  );
+  const lines = [];
+  const runtime = createRuntime(folder, registry, [], {
+    executablePath: 'dsh',
+    bundledRuntimePath: bundled,
+    log: (line) => lines.push(line)
+  });
+  try {
+    await runtime.acpRuntime.start();
+    assert.equal(runtime.state, 'running', lines.join('\n'));
+  } finally {
+    await runtime.dispose();
   }
 });
