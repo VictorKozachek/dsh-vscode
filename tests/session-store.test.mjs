@@ -160,6 +160,41 @@ test('SessionStore: title из session_projcache, fallback titleInput', async ()
 });
 
 
+test('#041: модель и пресет сессии из session_projcache', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'dsh-store-model-'));
+  const cache = await mkdtemp(path.join(os.tmpdir(), 'dsh-model-cache-'));
+  const workspace = '/repo/FirstOne';
+  const dir = path.join(root, encodeWorkspacePath(workspace), 'session-20cf');
+  await mkdir(dir, { recursive: true });
+  await writeFile(path.join(dir, 'session.v4.jsonl.zstd'), zstdFrames(SESSION_LINES));
+  await writeFile(
+    path.join(cache, '20cf.json'),
+    JSON.stringify({
+      record: {
+        rows: {
+          title: { val: 'Оркестратор' },
+          modelSelection: {
+            val: { lastUsed: { provider: 'deepseek-official', model: 'deepseek-flash' } }
+          },
+          agentPreset: { val: 'manager' }
+        }
+      }
+    })
+  );
+  const result = await new SessionStore({ root, cacheRoot: cache }).list(workspace);
+  assert.equal(result.sessions[0].summary.model, 'deepseek-flash');
+  assert.equal(result.sessions[0].summary.preset, 'manager');
+  assert.equal(result.sessions[0].summary.title, 'Оркестратор');
+
+  // Без lastUsed модель не выдумывается.
+  await writeFile(
+    path.join(cache, '20cf.json'),
+    JSON.stringify({ record: { rows: { modelSelection: { val: { lastUsed: null } } } } })
+  );
+  const second = await new SessionStore({ root, cacheRoot: cache }).list(workspace);
+  assert.equal(second.sessions[0].summary.model, undefined);
+});
+
 test('session.lock: мёртвый держатель не блокирует, кэш обновляет locked', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'dsh-store-lock-live-'));
   const workspace = '/repo/FirstOne';

@@ -10,7 +10,7 @@ import * as vscode from 'vscode';
 
 import type { AcpRuntimeOptions, RuntimeState } from '../runtime/acpRuntime';
 import type { DiffEditorPort } from '../diff/diffController';
-import type { ExtensionMessage } from '../views/chatHtml';
+import type { ChatPanelStateDto, ExtensionMessage } from '../views/chatHtml';
 import type { TerminalSession } from '../terminal/terminalBridge';
 import type { DiagnosticsReport } from '../diagnostics/collector';
 import { WorkspaceRegistry } from './registry';
@@ -39,6 +39,8 @@ export interface WorkspaceLifecycleHostOptions {
   readonly onRuntimeChange?: ((handle: WorkspaceRuntimeHandle | null) => void) | undefined;
   /** Сообщение в WebView (чат, approval-карточки). */
   readonly postMessage?: ((message: ExtensionMessage) => Promise<void> | void) | undefined;
+  /** Состояние шапки панели для обновления модели при смене сессии (#041). */
+  readonly panelState?: (() => Omit<ChatPanelStateDto, 'status'>) | undefined;
   /** Фабрика diff-редактора (#010) — в проде `VscodeDiffEditor`. */
   readonly createDiffEditor?: (() => DiffEditorPort) | undefined;
   /** Подмена опций ACP-рантайма — интеграционные тесты. */
@@ -117,6 +119,7 @@ export function registerWorkspaceLifecycle(
         approvalPolicy,
         log: options.log,
         post: (message) => options.postMessage?.(message),
+        ...(options.panelState === undefined ? {} : { panelState: options.panelState }),
         ...(options.createDiffEditor === undefined
           ? {}
           : { createDiffEditor: options.createDiffEditor }),

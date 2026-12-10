@@ -34,11 +34,13 @@ import type { DshBridgePort } from '../sessions/sessionManager';
 
 import { AcpPeer, AcpError } from './acpPeer';
 import {
+  findModelOptionValue,
   mapAcpNotification,
   mapCreateResult,
   mapListResult,
   mapPromptOutcome,
   mapResumeResult,
+  parseModelConfigOptions,
   toAcpCall,
   type AcpSessionSummary
 } from './acpProtocol';
@@ -253,6 +255,9 @@ export class AcpRuntime {
   #terminalCounter = 0;
   /** Поколение запуска: stop() инвалидирует незавершённый discovery. */
   #startToken = 0;
+  /** Модели рантайма из последних `configOptions` (#041) и модель сессии. */
+  #availableModels: readonly string[] = [];
+  readonly #sessionModels = new Map<string, string>();
 
   constructor(options: AcpRuntimeOptions) {
     this.#options = options;
@@ -270,6 +275,16 @@ export class AcpRuntime {
   /** PID процесса (для диагностики и тестов; `undefined` — не запущен). */
   get processId(): number | undefined {
     return this.#child?.pid;
+  }
+
+  /** Доступные модели рантайма (#041); пусто — рантайм список не сообщил. */
+  get availableModels(): readonly string[] {
+    return this.#availableModels;
+  }
+
+  /** Модель сессии по данным рантайма (`session/new`/`session/resume`). */
+  sessionModel(sessionId: string): string | undefined {
+    return this.#sessionModels.get(sessionId);
   }
 
   /** Версия для статуса. */
@@ -301,6 +316,7 @@ export class AcpRuntime {
     }
     this.#stopping = false;
     this.#attempts = 0;
+    this.#sessionModels.clear();
     this.#instructions = undefined;
     this.#lastError = undefined;
     const token = ++this.#startToken;
@@ -465,19 +481,100 @@ export class AcpRuntime {
     const now = (this.#options.now ?? (() => new Date()))().toISOString();
 
     switch (method) {
-      case 'session.list':
-        return mapListResult(result, record['workspaceId'] as string | undefined, this.#workspacePath, now) as unknown as DshMethodResult<M>;
-      case 'session.create':
-        return mapCreateResult(result, now) as unknown as DshMethodResult<M>;
-      case 'session.resume':
-        return mapResumeResult(
+      case 'session.list': {
+        const listed = mapListResult(
           result,
-          String(record['sessionId'] ?? ''),
+          record['workspaceId'] as string | undefined,
           this.#workspacePath,
           now
-        ) as unknown as DshMethodResult<M>;
+        );
+        // Модель активной сессии известна из create/resume — дополняем summary,
+        // не выдумывая модель для остальных (#041).
+        return {
+          ...listed,
+          sessions: listed.sessions.map((session) => {
+            const model = this.#sessionModels.get(session.id);
+            return model === undefined ? session : { ...session, model };
+          })
+        } as unknown as DshMethodResult<M>;
+      }
+      case 'session.create': {
+        const created = mapCreateResult(result, now);
+        const configOptions = await this.#applyCreateModel(
+          created.sessionId,
+          record['model'],
+          result
+        );
+        this.#recordModelConfig(created.sessionId, configOptions);
+        return created as unknown as DshMethodResult<M>;
+      }
+      case 'session.resume': {
+        const sessionId = String(record['sessionId'] ?? '');
+        this.#recordModelConfig(
+          sessionId,
+          (result as { configOptions?: unknown }).configOptions
+        );
+        const resumed = mapResumeResult(result, sessionId, this.#workspacePath, now);
+        const model = this.#sessionModels.get(resumed.session.id);
+        return {
+          session: model === undefined ? resumed.session : { ...resumed.session, model }
+        } as unknown as DshMethodResult<M>;
+      }
       default:
         throw new AcpError(`DSH-рантайм не поддерживает метод ${method}`);
+    }
+  }
+
+  /**
+   * Применить выбранную в диалоге модель после `session/new` (#041): ACP
+   * игнорирует `model` в params, модель меняется `session/set_config_option`.
+   * Ошибка применения не отменяет созданную сессию — остаётся модель рантайма.
+   */
+  async #applyCreateModel(
+    sessionId: string,
+    requested: unknown,
+    createResult: unknown
+  ): Promise<unknown> {
+    const configOptions = (createResult as { configOptions?: unknown }).configOptions;
+    const info = parseModelConfigOptions(configOptions);
+    const wanted = typeof requested === 'string' ? requested.trim() : '';
+    if (wanted === '' || info.models.length === 0) {
+      return configOptions;
+    }
+    const value = findModelOptionValue(configOptions, wanted);
+    if (value === undefined) {
+      this.#log(
+        `ACP: модель ${wanted} не найдена в списке рантайма (${info.models.join(', ')}); остаётся модель сессии ${info.current ?? '?'}`
+      );
+      return configOptions;
+    }
+    if (this.#peer === undefined) {
+      return configOptions;
+    }
+    try {
+      const applied = await this.#peer.request(
+        'session/set_config_option',
+        { sessionId, configId: 'model', value },
+        { timeoutMs: this.#options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS }
+      );
+      this.#log(`ACP: модель сессии ${sessionId} → ${wanted}`);
+      return (applied as { configOptions?: unknown }).configOptions ?? configOptions;
+    } catch (error) {
+      this.#log(
+        `ACP: не удалось применить модель ${wanted}: ${describeError(error)}; остаётся модель рантайма ${info.current ?? '?'}`
+      );
+      return configOptions;
+    }
+  }
+
+  /** Запомнить список моделей и модель сессии из `configOptions` (#041). */
+  #recordModelConfig(sessionId: string, configOptions: unknown): void {
+    const info = parseModelConfigOptions(configOptions);
+    if (info.models.length > 0) {
+      this.#availableModels = info.models;
+    }
+    if (info.current !== undefined) {
+      this.#sessionModels.set(sessionId, info.current);
     }
   }
 
