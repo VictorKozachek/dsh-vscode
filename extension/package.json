@@ -211,6 +211,11 @@
         "category": "DSH"
       },
       {
+        "command": "dsh.setupRuntime",
+        "title": "Setup Runtime",
+        "category": "DSH"
+      },
+      {
         "command": "dsh.sync.diagnostics",
         "title": "Sync Diagnostics",
         "category": "DSH"

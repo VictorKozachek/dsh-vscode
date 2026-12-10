@@ -52,6 +52,8 @@ const extraCommands = {
   'dsh.showBoard': 'DSH: Показать доску',
   // #010: откат последней правки DiffService.
   'dsh.revertLastEdit': 'DSH: Revert Last Edit',
+  // #029: онбординг/детект рантайма.
+  'dsh.setupRuntime': 'DSH: Setup Runtime',
   // #014: read-only Kanban-панель.
   'dsh.kanban.refresh': 'DSH: Refresh Kanban',
   'dsh.kanban.openCard': 'DSH: Open Kanban Card',
