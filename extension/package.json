@@ -331,6 +331,16 @@
           "default": "onSessionSelect",
           "description": "Открывать большой чат в редакторе: при выборе сессии, всегда или вручную"
         },
+        "dsh.kanban.pluginPath": {
+          "type": "string",
+          "default": "",
+          "description": "Локальный путь к каталогу dsh-kanban (например ~/projects/dsh-kanban/dsh-kanban). Приоритетнее npm-пакета; если пусто — расширение предложит склонировать github.com/VictorKozachek/dsh-kanban."
+        },
+        "dsh.kanban.pluginPackage": {
+          "type": "string",
+          "default": "",
+          "description": "Имя опубликованного пакета dsh-kanban для установки (когда он появится в npm). Чужой npm-пакет dsh-kanban не устанавливается: используйте pluginPath."
+        },
         "dsh.sessions.filter": {
           "type": "string",
           "enum": [
@@ -345,6 +355,7 @@
           ],
           "default": "mine",
           "description": "Что показывать в панели Sessions: свои сессии, все или только роли/агенты."
+
         }
       }
     },

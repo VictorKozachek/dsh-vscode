@@ -163,6 +163,9 @@ export function App(): ReactElement {
         }
         case 'boardOpen': {
           setBoardData(message.data as never);
+          if (message.data.plugin.bannerHidden === true) {
+            setBoardPluginHidden(true);
+          }
           setBoardAvailable(true);
           setPanelTab('board');
           if (typeof localStorage !== 'undefined') {
@@ -262,6 +265,12 @@ export function App(): ReactElement {
 
   const stop = useCallback(() => {
     postToExtension({ type: 'stop' });
+  }, []);
+
+  /** Скрыть баннер плагина навсегда: host пишет workspaceState (#042). */
+  const hidePluginBanner = useCallback(() => {
+    setBoardPluginHidden(true);
+    postToExtension({ type: 'boardHidePlugin' });
   }, []);
 
   const submitNewSession = useCallback((values: NewSessionValuesDto) => {
@@ -365,7 +374,7 @@ export function App(): ReactElement {
             onOpenCard={(card) => postToExtension({ type: 'boardOpenCard', path: card.path })}
             onCreateBoard={() => postToExtension({ type: 'boardCreate' })}
             pluginBannerHidden={boardPluginHidden}
-            onHidePlugin={() => setBoardPluginHidden(true)}
+            onHidePlugin={hidePluginBanner}
           />
         )
       ) : (
@@ -496,7 +505,7 @@ export function App(): ReactElement {
                 }
                 onOpenDiff={(card) => postToExtension({ type: 'boardOpenDiff', path: card.path })}
                 pluginBannerHidden={boardPluginHidden}
-                onHidePlugin={() => setBoardPluginHidden(true)}
+                onHidePlugin={hidePluginBanner}
               />
             ) : (
               <p className="dsh-panel-tab__hint">

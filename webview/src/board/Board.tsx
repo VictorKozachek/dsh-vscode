@@ -50,7 +50,9 @@ export function Board({
         <div className={`dsh-board__plugin${data.plugin.installed ? ' dsh-board__plugin--ok' : ''}`} role="status">
           {data.plugin.installed
             ? `Kanban: плагин DSH активен — наряды рассылаются (профиль ${data.plugin.profile})`
-            : `Kanban: плагин не установлен (профиль ${data.plugin.profile})`}
+            : `Kanban: плагин не установлен (профиль ${data.plugin.profile}${
+                data.plugin.source === undefined ? '' : `, источник: ${data.plugin.source}`
+              })`}
           {data.plugin.installed ? null : (
             <span className="dsh-board__plugin-actions">
               <button type="button" className="dsh-button" onClick={onInstall}>

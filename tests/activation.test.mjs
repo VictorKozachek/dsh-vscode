@@ -1188,7 +1188,7 @@ test('чат-панель: команда открывает одну WebviewPan
   assert.ok(state.panelSerializers.has('dsh.chatEditor'), 'сериализатор зарегистрирован');
 });
 
-test('Kanban board: команда отдаёт колонки/статус плагина, install даёт команду', async () => {
+test('Kanban board: команда отдаёт колонки/статус плагина, install предлагает источник', async () => {
   const { mkdtemp, mkdir, rm } = await import('node:fs/promises');
   const os = await import('node:os');
   const path = await import('node:path');
@@ -1214,14 +1214,168 @@ test('Kanban board: команда отдаёт колонки/статус пл
   assert.match(open.data.plugin.installCommand, /dsh plugin --profile .+ add/);
 
   await state.webviewListeners.at(-1)({ type: 'boardInstall' });
-  for (let i = 0; i < 20 && !state.messages.some((m) => /Установите плагин/.test(m)); i += 1) {
+  for (
+    let i = 0;
+    i < 20 && !state.messages.some((m) => /Склонировать наш GitHub-репозиторий/.test(m));
+    i += 1
+  ) {
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
   assert.ok(
-    state.messages.some((message) => /Установите плагин: dsh plugin/.test(message)),
-    `кнопка Установить показывает точную команду: ${JSON.stringify(state.messages)}`
+    state.messages.some((message) => /Склонировать наш GitHub-репозиторий/.test(message)),
+    `кнопка Установить предлагает источник: ${JSON.stringify(state.messages)}`
   );
   await rm(workspace, { recursive: true, force: true });
+});
+
+test('#042: установка из локального пути проверяет package.json', async () => {
+  const { mkdtemp, mkdir, writeFile, rm } = await import('node:fs/promises');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const workspace = await mkdtemp(path.join(os.tmpdir(), 'dsh-board-install-'));
+  const pluginDir = await mkdtemp(path.join(os.tmpdir(), 'dsh-plugin-wrong-'));
+  await mkdir(path.join(workspace, '.kanban', 'tasks'), { recursive: true });
+  await writeFile(
+    path.join(pluginDir, 'package.json'),
+    JSON.stringify({ name: 'not-dsh-kanban' })
+  );
+  const { fake, state } = createFakeVscode({
+    settings: {
+      'dsh.kanban.enabled': true,
+      'dsh.kanban.pluginPath': pluginDir
+    }
+  });
+  state.workspaceFolders = [{ name: 'board', index: 0, uri: { fsPath: workspace } }];
+  const extension = loadExtensionWithFakeVscode(fake);
+  try {
+    extension.activate({
+      subscriptions: [],
+      extensionUri: { path: '/ext', fsPath: '/ext', toString: () => 'file:///ext' }
+    });
+    resolveChatView(state);
+    await state.commands.get('dsh.kanban.openBoard')();
+    await tick();
+    await state.webviewListeners.at(-1)({ type: 'boardInstall' });
+    for (let i = 0; i < 20 && state.errors.length === 0; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.ok(
+      state.errors.some((message) => /package\.json name=not-dsh-kanban/.test(message)),
+      `чужой пакет отклонён: ${JSON.stringify(state.errors)}`
+    );
+  } finally {
+    await extension.deactivate();
+    await rm(workspace, { recursive: true, force: true });
+    await rm(pluginDir, { recursive: true, force: true });
+  }
+});
+
+test('#042: ошибка установки показывается с «Копировать команду»', async () => {
+  const { mkdtemp, mkdir, writeFile, rm } = await import('node:fs/promises');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const workspace = await mkdtemp(path.join(os.tmpdir(), 'dsh-board-install-fail-'));
+  const pluginDir = await mkdtemp(path.join(os.tmpdir(), 'dsh-plugin-ok-'));
+  await mkdir(path.join(workspace, '.kanban', 'tasks'), { recursive: true });
+  await writeFile(
+    path.join(pluginDir, 'package.json'),
+    JSON.stringify({ name: 'dsh-kanban' })
+  );
+  const { fake, state } = createFakeVscode({
+    settings: {
+      'dsh.kanban.enabled': true,
+      'dsh.kanban.pluginPath': pluginDir,
+      'dsh.executablePath': path.join(pluginDir, 'missing-dsh'),
+      'dsh.profile': 'acp'
+    }
+  });
+  state.workspaceFolders = [{ name: 'board', index: 0, uri: { fsPath: workspace } }];
+  const extension = loadExtensionWithFakeVscode(fake);
+  try {
+    extension.activate({
+      subscriptions: [],
+      extensionUri: { path: '/ext', fsPath: '/ext', toString: () => 'file:///ext' }
+    });
+    resolveChatView(state);
+    await state.commands.get('dsh.kanban.openBoard')();
+    await tick();
+    await state.webviewListeners.at(-1)({ type: 'boardInstall' });
+    for (let i = 0; i < 30 && state.errors.length === 0; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.ok(state.errors.length > 0, `ошибка установки видна: ${JSON.stringify(state.errors)}`);
+    assert.match(state.errors.at(-1), /DSH runtime не найден/);
+    assert.deepEqual(state.errorActions.at(-1), ['Копировать команду', 'Открыть лог']);
+  } finally {
+    await extension.deactivate();
+    await rm(workspace, { recursive: true, force: true });
+    await rm(pluginDir, { recursive: true, force: true });
+  }
+});
+
+test('#042: «Работать со встроенной доской» скрывает баннер навсегда', async () => {
+  const { mkdtemp, mkdir, rm } = await import('node:fs/promises');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const workspace = await mkdtemp(path.join(os.tmpdir(), 'dsh-board-hide-'));
+  await mkdir(path.join(workspace, '.kanban', 'tasks'), { recursive: true });
+  const { fake, state } = createFakeVscode({ settings: { 'dsh.kanban.enabled': true } });
+  state.workspaceFolders = [{ name: 'board', index: 0, uri: { fsPath: workspace } }];
+  const workspaceState = new Map();
+  const extension = loadExtensionWithFakeVscode(fake);
+  try {
+    extension.activate({
+      subscriptions: [],
+      extensionUri: { path: '/ext', fsPath: '/ext', toString: () => 'file:///ext' },
+      workspaceState: {
+        get(key, fallback) {
+          return workspaceState.has(key) ? workspaceState.get(key) : fallback;
+        },
+        async update(key, value) {
+          workspaceState.set(key, value);
+        }
+      }
+    });
+    resolveChatView(state);
+    await state.commands.get('dsh.kanban.openBoard')();
+    await tick();
+    let open = state.webviewMessages.filter((message) => message.type === 'boardOpen').at(-1);
+    assert.equal(open.data.plugin.bannerHidden, false);
+
+    await state.webviewListeners.at(-1)({ type: 'boardHidePlugin' });
+    await tick();
+    assert.equal(workspaceState.get('dsh.kanban.pluginBannerHidden'), true);
+
+    await state.commands.get('dsh.kanban.openBoard')();
+    await tick();
+    open = state.webviewMessages.filter((message) => message.type === 'boardOpen').at(-1);
+    assert.equal(open.data.plugin.bannerHidden, true, 'баннер скрыт и в текущей сессии');
+
+    // Перезапуск extension host: новый экземпляр читает workspaceState.
+    await extension.deactivate();
+    const restarted = loadExtensionWithFakeVscode(fake);
+    restarted.activate({
+      subscriptions: [],
+      extensionUri: { path: '/ext', fsPath: '/ext', toString: () => 'file:///ext' },
+      workspaceState: {
+        get(key, fallback) {
+          return workspaceState.has(key) ? workspaceState.get(key) : fallback;
+        },
+        async update(key, value) {
+          workspaceState.set(key, value);
+        }
+      }
+    });
+    resolveChatView(state);
+    await state.commands.get('dsh.kanban.openBoard')();
+    await tick();
+    open = state.webviewMessages.filter((message) => message.type === 'boardOpen').at(-1);
+    assert.equal(open.data.plugin.bannerHidden, true, 'скрытие пережило перезапуск');
+    await restarted.deactivate();
+  } finally {
+    await extension.deactivate().catch(() => undefined);
+    await rm(workspace, { recursive: true, force: true });
+  }
 });
 
 test('Kanban board скрыта без .kanban/tasks или при выключенной настройке', async () => {

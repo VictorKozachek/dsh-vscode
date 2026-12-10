@@ -62,6 +62,8 @@ export interface ChatSessionDispatchPort {
 export interface BoardDispatchPort {
   refresh(): Promise<void> | void;
   install(): Promise<void> | void;
+  /** Скрыть баннер плагина навсегда для воркспейса (#042). */
+  hidePlugin(): Promise<void> | void;
   openCard(filePath: string): Promise<void> | void;
   create(): Promise<void> | void;
   close(): Promise<void> | void;
@@ -179,6 +181,10 @@ export async function dispatchWebviewMessage(
   }
   if (message.kind === 'boardInstall') {
     await options.board?.install();
+    return;
+  }
+  if (message.kind === 'boardHidePlugin') {
+    await options.board?.hidePlugin();
     return;
   }
   if (message.kind === 'boardOpenCard') {
