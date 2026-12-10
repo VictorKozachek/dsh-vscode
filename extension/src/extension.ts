@@ -1464,10 +1464,31 @@ function setupOnboarding(): OnboardingController {
   return onboarding;
 }
 
+/** Версия выбранного рантайма для диагностики (§16). */
+async function runtimeVersion(command: string): Promise<string | undefined> {
+  const { execFile } = await import('node:child_process');
+  const { promisify } = await import('node:util');
+  try {
+    const { stdout } = await promisify(execFile)(command, ['--version'], {
+      timeout: 5000
+    });
+    const version = stdout.trim().split(/\r?\n/).at(-1)?.trim();
+    return version === '' ? undefined : version;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Детект + онбординг + предложение добавить папку в приложение DSH. */
 async function runOnboarding(): Promise<void> {
   try {
     const state = await setupOnboarding().ensure();
+    if (state.runtime !== null) {
+      const version = await runtimeVersion(state.runtime.command);
+      outputChannel?.appendLine(
+        `онбординг: выбран ${state.runtime.source}: ${state.runtime.command} (версия ${version ?? '?'})`
+      );
+    }
     await maybeSuggestAppWorkspace(state);
   } catch (error) {
     outputChannel?.appendLine(
