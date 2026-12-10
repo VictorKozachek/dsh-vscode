@@ -503,7 +503,9 @@ test('активация: статус-бар показывает имя отк
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
 
-  assert.equal(state.statusBar.text, 'DSH · demo-project · idle');
+  // Имя папки не должно зависеть от гонки lifecycle: дальше статус может
+  // смениться на loading/failed, но workspace-сегмент остаётся.
+  assert.match(state.statusBar.text, /^DSH · demo-project · /);
   assert.equal(state.statusBar.visible, true);
   assert.match(
     state.syncStatusBar.text,
@@ -516,7 +518,7 @@ test('активация: статус-бар показывает имя отк
   for (const listener of state.changeListeners) {
     listener({ added: [], removed: [] });
   }
-  assert.equal(state.statusBar.text, 'DSH · other-project · idle');
+  assert.match(state.statusBar.text, /^DSH · other-project · /);
 
   await extension.deactivate();
   assert.equal(state.statusBar.disposed, true);
