@@ -297,3 +297,76 @@ test('скрытая панель: refreshIfVisible не читает списо
   assert.ok(calls.filter(([name]) => name === 'list').length >= 1);
   controller.dispose();
 });
+
+test('#040: фильтр «мои/все/роли», поиск и сохранение состояния', async () => {
+  const savedFilters = [];
+  const savedQueries = [];
+  const sessions = [
+    { id: 'mine-1', workspaceId: 'ws-1', updatedAt: '2026-11-13T10:00:00.000Z', title: 'Моя', preset: 'standard' },
+    { id: 'role-1', workspaceId: 'ws-1', updatedAt: '2026-11-13T11:00:00.000Z', title: 'Worker', preset: 'worker' }
+  ];
+  const { source } = createSource({ sessions });
+  const { controller, states } = createController(source, {
+    getFilter: () => 'mine',
+    getQuery: () => '',
+    setFilter: (filter) => {
+      savedFilters.push(filter);
+    },
+    setQuery: (query) => {
+      savedQueries.push(query);
+    }
+  });
+
+  controller.start();
+  await flush();
+  assert.equal(controller.filter, 'mine');
+  assert.equal(states.at(-1).filter, 'mine');
+  assert.deepEqual(
+    states.at(-1).groups.flatMap((group) => group.items.map((item) => item.id)),
+    ['mine-1']
+  );
+
+  await controller.setFilter('all');
+  assert.deepEqual(savedFilters, ['all']);
+  assert.deepEqual(
+    states.at(-1).groups.flatMap((group) => group.items.map((item) => item.id)).sort(),
+    ['mine-1', 'role-1']
+  );
+
+  await controller.setQuery('  worker ');
+  assert.deepEqual(savedQueries, ['worker']);
+  assert.equal(states.at(-1).query, 'worker');
+  assert.deepEqual(
+    states.at(-1).groups.flatMap((group) => group.items.map((item) => item.id)),
+    ['role-1']
+  );
+
+  await controller.setQuery('   ');
+  assert.deepEqual(savedQueries, ['worker', '']);
+  assert.equal(states.at(-1).query, '');
+
+  await controller.toggleRoles();
+  assert.deepEqual(savedFilters, ['all', 'mine']);
+  assert.equal(controller.filter, 'mine');
+  controller.dispose();
+});
+
+test('#040: начальный фильтр и поиск берутся из сохранённого состояния', async () => {
+  const sessions = [
+    { id: 'role-1', workspaceId: 'ws-1', updatedAt: '2026-11-13T10:00:00.000Z', title: 'Worker', preset: 'worker' }
+  ];
+  const { source } = createSource({ sessions });
+  const { controller, states } = createController(source, {
+    getFilter: () => 'roles-only',
+    getQuery: () => 'Work'
+  });
+  controller.start();
+  await flush();
+  assert.equal(controller.filter, 'roles-only');
+  assert.equal(controller.query, 'Work');
+  assert.deepEqual(
+    states.at(-1).groups.flatMap((group) => group.items.map((item) => item.id)),
+    ['role-1']
+  );
+  controller.dispose();
+});

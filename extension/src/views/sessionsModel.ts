@@ -14,6 +14,48 @@ import type { SessionSnapshot } from '../sessions/sessionManager';
 /** Бейдж сессии. */
 export type SessionBadge = 'active' | 'idle' | 'error' | 'locked';
 
+/** Фильтр панели (#040): «мои», все или только роли/агенты. */
+export type SessionsFilter = 'mine' | 'all' | 'roles-only';
+
+/** Фильтр по умолчанию: свои сессии, роли скрыты. */
+export const DEFAULT_SESSIONS_FILTER: SessionsFilter = 'mine';
+
+/** `dsh.sessions.filter` → валидный фильтр; мусор → `mine`. */
+export function sessionsFilterFromSetting(value: unknown): SessionsFilter {
+  return value === 'all' || value === 'roles-only' || value === 'mine'
+    ? value
+    : DEFAULT_SESSIONS_FILTER;
+}
+
+/** Область сессии: своя (`standard`/без пресета) или роль/агент (#040). */
+export type SessionScope = 'mine' | 'role';
+
+/** Пресет без роли (`standard` или пустой) — «моя» сессия. */
+export function sessionScope(
+  session: Pick<DshSessionSummary, 'preset'>
+): SessionScope {
+  const preset = session.preset?.trim().toLowerCase() ?? '';
+  return preset === '' || preset === 'standard' ? 'mine' : 'role';
+}
+
+/** Роль сессии для бейджа: `worker`/`reviewer`/`manager`/… (#040). */
+export function sessionRole(
+  session: Pick<DshSessionSummary, 'preset'>
+): string | undefined {
+  if (sessionScope(session) === 'mine') {
+    return undefined;
+  }
+  const preset = session.preset?.trim();
+  return preset === undefined || preset === '' ? undefined : preset;
+}
+
+/** Подсказка в пустом списке (скрытые роли, пустой поиск). */
+export interface SessionsNotice {
+  readonly label: string;
+  readonly themeIcon: string;
+  readonly command?: { readonly command: string; readonly title: string } | undefined;
+}
+
 /** Строка списка. */
 export interface SessionViewItem {
   readonly id: string;
@@ -21,6 +63,8 @@ export interface SessionViewItem {
   readonly description: string;
   readonly tooltip: string;
   readonly badge: SessionBadge;
+  /** Роль/пресет для бейджа (#040); `undefined` — «моя» сессия. */
+  readonly role?: string | undefined;
   /** Контекст для меню (`dshSession.active` / `dshSession`). */
   readonly contextValue: string;
   readonly updatedAt: string;
@@ -53,6 +97,14 @@ export type SessionsViewState =
       readonly kind: 'ready';
       readonly groups: readonly SessionGroup[];
       readonly activeSessionId: string | null;
+      /** Применённый фильтр и поиск (#040) — для заголовка/переключателя. */
+      readonly filter?: SessionsFilter | undefined;
+      readonly query?: string | undefined;
+      /** Сколько «моих» и ролевых сессий есть всего (для переключателя). */
+      readonly mineCount?: number | undefined;
+      readonly roleCount?: number | undefined;
+      /** Подсказка, если фильтр/поиск скрыл всё (например, «Показать роли»). */
+      readonly notice?: SessionsNotice | undefined;
       /** ACP офлайн, показаны сохранённые сессии хранилища. */
       readonly offline?: boolean | undefined;
     };
@@ -82,6 +134,10 @@ export interface BuildSessionsInput {
   readonly loading?: boolean | undefined;
   /** Ошибка загрузки списка/рантайма. */
   readonly error?: string | null | undefined;
+  /** Фильтр «мои/все/только роли» (#040); по умолчанию `mine`. */
+  readonly filter?: SessionsFilter | undefined;
+  /** Поиск по названию сессии (#040), без учёта регистра. */
+  readonly query?: string | undefined;
 }
 
 /** День относительно `now` по локальной дате. */
@@ -130,6 +186,8 @@ export function buildSessionsView(input: BuildSessionsInput): SessionsViewState 
       error: { message: error, canRetry: true, settingsHint: SETTINGS_HINT }
     };
   }
+  const filter = input.filter ?? DEFAULT_SESSIONS_FILTER;
+  const query = (input.query ?? '').trim();
   const activeSessionId = input.snapshot.sessionId;
   const sessions = [...input.sessions];
   // Активная сессия может отсутствовать в list (ACP отдаёт сохранённые/
@@ -147,6 +205,19 @@ export function buildSessionsView(input: BuildSessionsInput): SessionsViewState 
     });
   }
 
+  const mineCount = sessions.filter((session) => sessionScope(session) === 'mine').length;
+  const roleCount = sessions.length - mineCount;
+  const readyBase = {
+    kind: 'ready' as const,
+    groups: [] as readonly SessionGroup[],
+    activeSessionId,
+    filter,
+    query,
+    mineCount,
+    roleCount,
+    ...(offline ? { offline: true } : {})
+  };
+
   if (input.loading === true && sessions.length === 0) {
     return { kind: 'loading', groups: [] };
   }
@@ -154,8 +225,52 @@ export function buildSessionsView(input: BuildSessionsInput): SessionsViewState 
     return { kind: 'empty', groups: [] };
   }
 
+  const matchesScope = (session: DshSessionSummary): boolean => {
+    // Активную сессию не прячем фильтром: пользователь должен видеть, где он.
+    if (session.id === activeSessionId) {
+      return true;
+    }
+    const scope = sessionScope(session);
+    return filter === 'all' || (filter === 'mine' ? scope === 'mine' : scope === 'role');
+  };
+  const normalizedQuery = query.toLowerCase();
+  const matchesQuery = (session: DshSessionSummary): boolean =>
+    normalizedQuery === '' ||
+    sessionLabel(session).toLowerCase().includes(normalizedQuery) ||
+    session.id.toLowerCase().includes(normalizedQuery);
+  const visible = sessions.filter((session) => matchesScope(session) && matchesQuery(session));
+
+  if (visible.length === 0) {
+    if (query !== '') {
+      return {
+        ...readyBase,
+        notice: {
+          label: `Ничего не найдено по «${query}»`,
+          themeIcon: 'search',
+          command: { command: 'dsh.sessions.search', title: 'Изменить поиск' }
+        }
+      };
+    }
+    if (filter === 'mine' && roleCount > 0) {
+      return {
+        ...readyBase,
+        notice: {
+          label: `Показать сессии ролей (${String(roleCount)})`,
+          themeIcon: 'eye',
+          command: { command: 'dsh.sessions.toggleRoles', title: 'Показать сессии ролей' }
+        }
+      };
+    }
+    if (filter === 'roles-only') {
+      return {
+        ...readyBase,
+        notice: { label: 'Сессий ролей нет', themeIcon: 'info' }
+      };
+    }
+  }
+
   const byGroup = new Map<SessionGroupKey, SessionViewItem[]>();
-  for (const session of sessions) {
+  for (const session of visible) {
     const item = toItem(session, activeSessionId);
     const group = bucketOf(session.updatedAt, input.now);
     const list = byGroup.get(group) ?? [];
@@ -191,11 +306,22 @@ export function buildSessionsView(input: BuildSessionsInput): SessionsViewState 
     }
   }
 
-  return { kind: 'ready', groups, activeSessionId, ...(offline ? { offline: true } : {}) };
+  // Активный поиск виден в списке, чтобы скрытые результаты не выглядели
+  // потерянными: подсказка с той же командой открывает ввод заново (#040).
+  const notice =
+    query === ''
+      ? undefined
+      : {
+          label: `Поиск: «${query}»`,
+          themeIcon: 'search',
+          command: { command: 'dsh.sessions.search', title: 'Изменить поиск' }
+        };
+  return { ...readyBase, groups, ...(notice === undefined ? {} : { notice }) };
 }
 
 function toItem(session: DshSessionSummary, activeSessionId: string | null): SessionViewItem {
   const active = session.id === activeSessionId;
+  const role = sessionRole(session);
   const badge: SessionBadge = active
     ? 'active'
     : session.status === 'error'
@@ -211,7 +337,7 @@ function toItem(session: DshSessionSummary, activeSessionId: string | null): Ses
         : session.locked === true
           ? 'занята приложением'
           : shortDate(session.updatedAt),
-    session.preset ?? null,
+    role === undefined ? null : `роль: ${role}`,
     session.model ?? null
   ].filter((value): value is string => value !== null && value !== '');
   return {
@@ -222,6 +348,7 @@ function toItem(session: DshSessionSummary, activeSessionId: string | null): Ses
       sessionLabel(session),
       `id: ${session.id}`,
       `воркспейс: ${session.workspaceId}`,
+      role === undefined ? null : `роль: ${role}`,
       session.preset === undefined ? null : `пресет: ${session.preset}`,
       session.model === undefined ? null : `модель: ${session.model}`,
       `обновлена: ${session.updatedAt}`,
@@ -231,6 +358,7 @@ function toItem(session: DshSessionSummary, activeSessionId: string | null): Ses
       .filter((line): line is string => line !== null)
       .join('\n'),
     badge,
+    ...(role === undefined ? {} : { role }),
     contextValue: active ? 'dshSession.active' : 'dshSession',
     updatedAt: session.updatedAt,
     workspaceId: session.workspaceId
