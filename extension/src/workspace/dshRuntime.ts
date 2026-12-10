@@ -9,6 +9,7 @@ import path from 'node:path';
 import {
   AcpRuntime,
   type AcpRuntimeOptions,
+  type RuntimeProgress,
   type RuntimeState
 } from '../runtime/acpRuntime';
 import { ContextLoader } from '../context/contextLoader';
@@ -61,6 +62,10 @@ export interface DshWorkspaceRuntimeOptions {
   readonly runtimeOptions?: Partial<AcpRuntimeOptions> | undefined;
   /** Состояние ACP-рантайма (статус-бар/версии #021). */
   readonly onStateChanged?: ((state: RuntimeState) => void) | undefined;
+  /** Прогресс запуска ACP-рантайма (#039): «запуск рантайма…», initialize N с. */
+  readonly onRuntimeProgress?: ((progress: RuntimeProgress) => void) | undefined;
+  /** Настройка `dsh.runtime.initializeTimeoutMs` (#039). */
+  readonly initializeTimeoutMs?: number | undefined;
   /** Фабрика терминала (в проде — VS Code shell integration). */
   readonly createTerminalSession?:
     | ((input: {
@@ -145,6 +150,12 @@ export class DshWorkspaceRuntime implements WorkspaceRuntime {
         '',
       logger: (line) => options.log(`[${folder.id}] ${line}`),
       ...options.runtimeOptions,
+      ...(options.initializeTimeoutMs === undefined
+        ? {}
+        : { initializeTimeoutMs: options.initializeTimeoutMs }),
+      ...(options.onRuntimeProgress === undefined
+        ? {}
+        : { onProgress: options.onRuntimeProgress }),
       ...(options.onStateChanged === undefined
         ? {}
         : { onStateChanged: options.onStateChanged }),

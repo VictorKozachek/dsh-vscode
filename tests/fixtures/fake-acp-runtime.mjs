@@ -9,11 +9,21 @@
  *   роняет процесс (проверка backoff-рестарта);
  * - FAKE_ACP_HANG_PROMPT=1 — prompt не завершается, пока не придёт cancel;
  * - FAKE_ACP_LOG — файл, куда пишутся пришедшие методы (проверка notification).
+ * - FAKE_ACP_INIT_DELAY — задержка ответа initialize в мс (таймаут #039);
+ * - FAKE_ACP_INIT_SLOW_ONCE_FILE + FAKE_ACP_INIT_SLOW_MS — первый процесс
+ *   (пока файла-маркера нет) отвечает на initialize медленно, следующие —
+ *   быстро: проверка автоматического повтора после таймаута;
+ * - FAKE_ACP_INIT_STDERR — строка в stderr на старте (попадает в ошибку #039).
  */
 
 import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
+
+const startupStderr = process.env.FAKE_ACP_INIT_STDERR;
+if (typeof startupStderr === 'string' && startupStderr !== '') {
+  process.stderr.write(`${startupStderr}\n`);
+}
 
 const logPath = process.env.FAKE_ACP_LOG;
 let nextSession = 1;
@@ -107,7 +117,19 @@ lines.on('line', (line) => {
           setTimeout(() => process.exit(1), 5);
         }
       };
-      const delay = Number(process.env.FAKE_ACP_INIT_DELAY ?? '0');
+      let delay = Number(process.env.FAKE_ACP_INIT_DELAY ?? '0');
+      const slowOnceFile = process.env.FAKE_ACP_INIT_SLOW_ONCE_FILE;
+      if (
+        typeof slowOnceFile === 'string' &&
+        slowOnceFile !== '' &&
+        !existsSync(slowOnceFile)
+      ) {
+        writeFileSync(slowOnceFile, 'slow');
+        const slowOnceMs = Number(process.env.FAKE_ACP_INIT_SLOW_MS ?? '400');
+        if (Number.isFinite(slowOnceMs) && slowOnceMs > 0) {
+          delay = Math.max(Number.isFinite(delay) ? delay : 0, slowOnceMs);
+        }
+      }
       if (Number.isFinite(delay) && delay > 0) {
         setTimeout(sendInit, delay);
       } else {

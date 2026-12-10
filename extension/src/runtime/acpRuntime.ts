@@ -52,6 +52,27 @@ import {
 /** Состояние супервизора. */
 export type RuntimeState = 'stopped' | 'starting' | 'running' | 'restarting' | 'failed';
 
+/**
+ * Фаза запуска для прогресса в UI (#039). `initialize` — процесс уже
+ * запущен, но handshake ACP ещё не ответил; сообщение содержит прошедшее
+ * время, чтобы «запуск рантайма…» не выглядел зависанием.
+ */
+export type RuntimeProgressPhase =
+  | 'discovery'
+  | 'spawn'
+  | 'initialize'
+  | 'retry'
+  | 'ready';
+
+/** Прогресс запуска: статус-бар/панель показывает message как есть. */
+export interface RuntimeProgress {
+  readonly phase: RuntimeProgressPhase;
+  readonly message: string;
+  readonly elapsedMs?: number | undefined;
+  readonly attempt?: number | undefined;
+  readonly initializeTimeoutMs?: number | undefined;
+}
+
 /** Версии рантайма для статуса. */
 export interface RuntimeVersionInfo {
   readonly dsh?: string | undefined;
@@ -65,6 +86,20 @@ export interface RuntimeDiagnostics {
   readonly instructions?: string | undefined;
   readonly displayPath?: string | undefined;
   readonly version?: RuntimeVersionInfo | undefined;
+  /** cwd процесса — условие старта, без него не воспроизвести таймаут. */
+  readonly cwd?: string | undefined;
+  /** PATH, с которым запущен процесс (Electron-окружение VS Code). */
+  readonly envPath?: string | undefined;
+  /** `DSH_HOME` процесса: там профиль, сессии и session.lock. */
+  readonly dshHome?: string | undefined;
+  /** Командная строка запуска. */
+  readonly commandLine?: string | undefined;
+  /** Сколько ждём `initialize` (настройка `dsh.runtime.initializeTimeoutMs`). */
+  readonly initializeTimeoutMs?: number | undefined;
+  /** Сколько попыток `initialize` уже сделано (1 + автоматические повторы). */
+  readonly initializeAttempts?: number | undefined;
+  /** Последние строки stderr процесса (причина отказа, если процесс успел их дать). */
+  readonly stderrTail?: readonly string[] | undefined;
 }
 
 /** Настройки рантайма. */
@@ -92,8 +127,18 @@ export interface AcpRuntimeOptions {
   readonly electronRuntime?: boolean | undefined;
   readonly logger?: ((line: string) => void) | undefined;
   readonly onStateChanged?: ((state: RuntimeState) => void) | undefined;
-  /** Таймаут обычных запросов (initialize, session.*). */
+  /** Прогресс запуска для статус-бара/панели (#039). */
+  readonly onProgress?: ((progress: RuntimeProgress) => void) | undefined;
+  /** Таймаут обычных запросов (session.* и т.п.). */
   readonly requestTimeoutMs?: number | undefined;
+  /**
+   * Таймаут `initialize` (#039). Отдельный от обычных запросов: холодный
+   * старт DSH (большой DSH_HOME, конкурентные окна) может занимать десятки
+   * секунд, и жёсткие 30 с давали ложный «рантайм не готов».
+   */
+  readonly initializeTimeoutMs?: number | undefined;
+  /** Сколько автоматических повторов `initialize` после таймаута (по умолчанию 1). */
+  readonly initializeRetries?: number | undefined;
   /** Таймаут одного хода (prompt). */
   readonly turnTimeoutMs?: number | undefined;
   /** Сколько ждать SIGTERM до SIGKILL. */
@@ -137,6 +182,14 @@ export interface AcpRuntimeOptions {
 }
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
+/**
+ * Таймаут `initialize` по умолчанию (#039): 90 с вместо прежних жёстких 30.
+ * Холодный старт DSH на большом DSH_HOME (сессии/память/кэш) и несколько
+ * окон VS Code, стартующих одновременно, укладываются в этот запас.
+ */
+export const DEFAULT_INITIALIZE_TIMEOUT_MS = 90_000;
+/** Один автоматический повтор `initialize` после таймаута (#039). */
+export const DEFAULT_INITIALIZE_RETRIES = 1;
 const DEFAULT_TURN_TIMEOUT_MS = 30 * 60_000;
 const DEFAULT_SHUTDOWN_GRACE_MS = 3_000;
 const DEFAULT_RESTART_INITIAL_MS = 500;
@@ -144,6 +197,27 @@ const DEFAULT_RESTART_FACTOR = 2;
 const DEFAULT_RESTART_MAX_MS = 10_000;
 const DEFAULT_MAX_RESTART_ATTEMPTS = 5;
 const DEFAULT_RESTART_STABLE_MS = 30_000;
+/** Сколько последних строк stderr держим для ошибки/диагностики. */
+const STDERR_TAIL_LINES = 40;
+/** С какой периодичностью обновляем прогресс ожидания `initialize`. */
+const INITIALIZE_PROGRESS_INTERVAL_MS = 1_000;
+
+/**
+ * `dsh.runtime.initializeTimeoutMs` → миллисекунды (#039). Мусор и
+ * неположительные значения (включая 0 и строки) → дефолт 90 с; значение
+ * принимаем и числом, и числовой строкой (настройки JSON/workspace).
+ */
+export function initializeTimeoutMsFromConfig(value: unknown): number {
+  const parsed =
+    typeof value === 'number'
+      ? value
+      : typeof value === 'string' && value.trim() !== ''
+        ? Number(value)
+        : Number.NaN;
+  return Number.isFinite(parsed) && parsed > 0
+    ? Math.round(parsed)
+    : DEFAULT_INITIALIZE_TIMEOUT_MS;
+}
 
 /** PATH для spawn: каталог текущего Node в начале, остальной PATH сохранён. */
 export function buildSpawnEnvironment(
@@ -247,6 +321,17 @@ export class AcpRuntime {
   #restartTimer: NodeJS.Timeout | undefined;
   #turnCounter = 0;
   #disposed = false;
+  /** Таймаут `initialize` (#039) и число уже сделанных попыток. */
+  readonly #initializeTimeoutMs: number;
+  readonly #initializeRetries: number;
+  #initializeAttempts = 0;
+  /** Идёт намеренное гашение процесса перед повтором initialize. */
+  #retryingInitialize = false;
+  /** PATH/DSH_HOME последнего spawn — попадают в диагностику. */
+  #envPath: string | undefined;
+  #dshHome: string | undefined;
+  /** Последние строки stderr — в ошибке таймаута и `diagnostics`. */
+  readonly #stderrLines: string[] = [];
   /** Активный ход на сессию: ACP не присылает turnId в session/update. */
   #activeTurns = new Map<string, string>();
   #terminals = new Map<string, TerminalClientHandle>();
@@ -257,6 +342,12 @@ export class AcpRuntime {
   constructor(options: AcpRuntimeOptions) {
     this.#options = options;
     this.#workspacePath = path.resolve(options.workspacePath);
+    this.#initializeTimeoutMs =
+      options.initializeTimeoutMs ?? DEFAULT_INITIALIZE_TIMEOUT_MS;
+    this.#initializeRetries = Math.max(
+      0,
+      Math.trunc(options.initializeRetries ?? DEFAULT_INITIALIZE_RETRIES)
+    );
     const logger = options.logger ?? (() => undefined);
     this.#logLine = (line) => {
       logger(redactSecrets(line));
@@ -280,14 +371,26 @@ export class AcpRuntime {
     };
   }
 
-  /** Диагностика: состояние, инструкция «не найден», путь, версии. */
+  /** Диагностика: состояние, инструкция «не найден», путь, версии, окружение. */
   get diagnostics(): RuntimeDiagnostics {
+    const stderrTail = this.#stderrTail(10);
     return {
       state: this.#state,
       message: this.#message(),
       ...(this.#instructions === undefined ? {} : { instructions: this.#instructions }),
       ...(this.#command === undefined ? {} : { displayPath: this.#command.displayPath }),
-      version: this.version
+      version: this.version,
+      cwd: this.#workspacePath,
+      ...(this.#envPath === undefined ? {} : { envPath: this.#envPath }),
+      ...(this.#dshHome === undefined ? {} : { dshHome: this.#dshHome }),
+      ...(this.#command === undefined
+        ? {}
+        : {
+            commandLine: [this.#command.command, ...this.#command.args].join(' ')
+          }),
+      initializeTimeoutMs: this.#initializeTimeoutMs,
+      initializeAttempts: this.#initializeAttempts,
+      ...(stderrTail.length === 0 ? {} : { stderrTail })
     };
   }
 
@@ -301,10 +404,13 @@ export class AcpRuntime {
     }
     this.#stopping = false;
     this.#attempts = 0;
+    this.#initializeAttempts = 0;
+    this.#stderrLines.length = 0;
     this.#instructions = undefined;
     this.#lastError = undefined;
     const token = ++this.#startToken;
 
+    this.#emitProgress({ phase: 'discovery', message: 'поиск DSH-рантайма…' });
     const discovery = await this.#discover();
     // stop()/dispose() могли прийти, пока шёл поиск бинаря.
     if (token !== this.#startToken || this.#stopping || this.#disposed) {
@@ -328,6 +434,7 @@ export class AcpRuntime {
   /** Остановка: SIGTERM → SIGKILL, отмена рестартов. */
   async stop(): Promise<void> {
     this.#stopping = true;
+    this.#retryingInitialize = false;
     this.#startToken += 1;
     if (this.#restartTimer !== undefined) {
       clearTimeout(this.#restartTimer);
@@ -569,90 +676,248 @@ export class AcpRuntime {
       isScript,
       envNode
     });
+    this.#envPath = plan.env['PATH'];
+    this.#dshHome = plan.env['DSH_HOME'];
+    // Версию определяем до handshake: при таймауте она уже должна быть в
+    // логе/диагностике, иначе непонятно, какой dsh не ответил (#039).
+    this.#dshVersion = await detectDshVersion(command.command);
     this.#log(
-      `ACP: node ${execPath} (${electron ? 'Electron, ELECTRON_RUN_AS_NODE=1' : 'node'}); PATH ${plan.env['PATH'] ?? ''}${plan.fallback ? ' (fallback env node → process.execPath)' : ''}`
+      `ACP: node ${execPath} (${electron ? 'Electron, ELECTRON_RUN_AS_NODE=1' : 'node'}, ${process.version}); dsh ${this.#dshVersion ?? 'version?'}; cwd ${this.#workspacePath}; DSH_HOME ${this.#dshHome ?? '(default ~/.dsh)'}; PATH ${plan.env['PATH'] ?? ''}${plan.fallback ? ' (fallback env node → process.execPath)' : ''}`
     );
 
-    let child: ChildProcess;
-    try {
-      child = spawn(plan.executable, [...plan.args], {
-        cwd: this.#workspacePath,
-        env: plan.env,
-        stdio: ['pipe', 'pipe', 'pipe'],
-        windowsHide: true,
-        // На POSIX — своя группа процессов: stop() гасит и внуков (npx и т.п.).
-        detached: process.platform !== 'win32'
-      });
-    } catch (error) {
-      this.#fail(`не удалось запустить ${command.displayPath}: ${describeError(error)}`);
-      return;
-    }
-    this.#child = child;
-
-    child.stderr?.setEncoding('utf8');
-    child.stderr?.on('data', (chunk: string) => {
-      for (const line of chunk.split('\n')) {
-        if (line.trim() !== '') {
-          this.#log(`ACP stderr: ${line.trim()}`);
-        }
+    for (let attempt = 1; ; attempt += 1) {
+      if (this.#stopping || this.#disposed) {
+        this.#setState('stopped');
+        return;
       }
-    });
-    child.on('error', (error) => {
-      this.#fail(`ошибка процесса DSH: ${error.message}`);
-    });
-    child.on('exit', (code, signal) => {
-      this.#handleExit(code, signal);
-    });
+      this.#initializeAttempts = attempt;
+      this.#emitProgress({
+        phase: 'spawn',
+        message:
+          attempt === 1
+            ? 'запуск DSH-рантайма…'
+            : `повторный запуск DSH-рантайма (попытка ${String(attempt)})…`,
+        attempt,
+        initializeTimeoutMs: this.#initializeTimeoutMs
+      });
 
-    const peer = new AcpPeer({
-      input: child.stdout ?? process.stdin,
-      output: child.stdin ?? process.stdout,
-      requestTimeoutMs: this.#options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS,
-      log: (line) => {
-        this.#log(`ACP: ${line}`);
-      },
-      onNotification: (method, params) => {
-        this.#handleNotification(method, params);
-      },
-      onRequest: (method, params) => this.#handleServerRequest(method, params)
-    });
-    this.#peer = peer;
+      let child: ChildProcess;
+      try {
+        child = spawn(plan.executable, [...plan.args], {
+          cwd: this.#workspacePath,
+          env: plan.env,
+          stdio: ['pipe', 'pipe', 'pipe'],
+          windowsHide: true,
+          // На POSIX — своя группа процессов: stop() гасит и внуков (npx и т.п.).
+          detached: process.platform !== 'win32'
+        });
+      } catch (error) {
+        this.#fail(`не удалось запустить ${command.displayPath}: ${describeError(error)}`);
+        return;
+      }
+      this.#child = child;
 
+      // stderr держим ещё и в кольцевом буфере: при таймауте initialize он
+      // объясняет причину («ждём lock», «не нашёл node», EPERM профиля).
+      child.stderr?.setEncoding('utf8');
+      child.stderr?.on('data', (chunk: string) => {
+        for (const line of chunk.split('\n')) {
+          const trimmed = redactSecrets(line.trim());
+          if (trimmed !== '') {
+            this.#stderrLines.push(trimmed);
+            if (this.#stderrLines.length > STDERR_TAIL_LINES) {
+              this.#stderrLines.splice(0, this.#stderrLines.length - STDERR_TAIL_LINES);
+            }
+            this.#log(`ACP stderr: ${trimmed}`);
+          }
+        }
+      });
+      child.on('error', (error) => {
+        const context =
+          this.#state === 'starting' ? this.#initializeDiagnostics() : '';
+        this.#fail(`ошибка процесса DSH: ${error.message}${context}`);
+      });
+      child.on('exit', (code, signal) => {
+        this.#handleExit(code, signal);
+      });
+
+      const peer = new AcpPeer({
+        input: child.stdout ?? process.stdin,
+        output: child.stdin ?? process.stdout,
+        requestTimeoutMs: this.#options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS,
+        log: (line) => {
+          this.#log(`ACP: ${line}`);
+        },
+        onNotification: (method, params) => {
+          this.#handleNotification(method, params);
+        },
+        onRequest: (method, params) => this.#handleServerRequest(method, params)
+      });
+      this.#peer = peer;
+      const initializeStartedAt = Date.now();
+
+      try {
+        const initialized = await this.#initializePeer(peer, attempt);
+        const info = (initialized as { agentInfo?: { name?: string; version?: string } })
+          .agentInfo;
+        this.#agentInfo = info === undefined ? undefined : { ...info };
+        // #attempts НЕ сбрасываем здесь: иначе crash loop после initialize
+        // никогда не достигает лимита. Сброс — после стабильного аптайма.
+        this.#startedAt = Date.now();
+        this.#instructions = undefined;
+        this.#lastError = undefined;
+        this.#setState('running');
+        this.#emitProgress({
+          phase: 'ready',
+          message: `DSH готов (dsh ${this.#dshVersion ?? 'version?'}, acp ${info?.version ?? '?'})`,
+          attempt,
+          initializeTimeoutMs: this.#initializeTimeoutMs
+        });
+        this.#log(
+          `ACP: рантайм готов (dsh ${this.#dshVersion ?? 'version?'}, acp ${info?.version ?? '?'})`
+        );
+        return;
+      } catch (error) {
+        if (this.#stopping || this.#disposed) {
+          // Остановка во время initialize — это не failed.
+          this.#peer?.dispose(new AcpError('ACP-рантайм остановлен'));
+          this.#peer = undefined;
+          const current = this.#child;
+          this.#child = undefined;
+          if (current !== undefined) {
+            this.#killTree(current, 'SIGKILL');
+          }
+          this.#setState('stopped');
+          return;
+        }
+
+        const elapsedMs = Date.now() - initializeStartedAt;
+        const timedOut = isInitializeTimeout(error);
+        if (timedOut && attempt <= this.#initializeRetries) {
+          this.#log(
+            `ACP: initialize не ответил за ${String(this.#initializeTimeoutMs)} мс (попытка ${String(attempt)}/${String(this.#initializeRetries + 1)}) — повторяем после остановки процесса`
+          );
+          this.#emitProgress({
+            phase: 'retry',
+            message: `рантайм не ответил за ${String(formatSeconds(this.#initializeTimeoutMs))} с — повторная попытка…`,
+            elapsedMs,
+            attempt,
+            initializeTimeoutMs: this.#initializeTimeoutMs
+          });
+          peer.dispose(new AcpError('initialize повторяется'));
+          this.#peer = undefined;
+          // Процесс гасим до повтора: иначе два dsh делят DSH_HOME и только
+          // усугубляют таймаут.
+          this.#retryingInitialize = true;
+          try {
+            await this.#killAndWait(
+              child,
+              this.#options.shutdownGraceMs ?? DEFAULT_SHUTDOWN_GRACE_MS
+            );
+          } finally {
+            this.#retryingInitialize = false;
+          }
+          this.#child = undefined;
+          continue;
+        }
+
+        const retried = attempt > 1 ? ' после повторной попытки' : '';
+        this.#fail(
+          `initialize не удался${retried}: ${describeError(error)}${this.#initializeDiagnostics()}`
+        );
+        return;
+      }
+    }
+  }
+
+  /** `initialize` с отдельным таймаутом и прогрессом ожидания (#039). */
+  async #initializePeer(peer: AcpPeer, attempt: number): Promise<unknown> {
+    const timeoutMs = this.#initializeTimeoutMs;
+    const startedAt = Date.now();
+    this.#emitProgress({
+      phase: 'initialize',
+      message: `ожидание handshake ACP (initialize, до ${String(formatSeconds(timeoutMs))} с)…`,
+      attempt,
+      initializeTimeoutMs: timeoutMs
+    });
+    const timer = setInterval(() => {
+      this.#emitProgress({
+        phase: 'initialize',
+        message: `запуск DSH-рантайма: initialize ${String(formatSeconds(Date.now() - startedAt))} с из ${String(formatSeconds(timeoutMs))} с…`,
+        elapsedMs: Date.now() - startedAt,
+        attempt,
+        initializeTimeoutMs: timeoutMs
+      });
+    }, INITIALIZE_PROGRESS_INTERVAL_MS);
+    timer.unref?.();
     try {
-      const initialized = await peer.request(
+      return await peer.request(
         'initialize',
         {
           protocolVersion: 1,
           clientCapabilities: { terminal: true, fs: { readTextFile: false, writeTextFile: false } }
         },
-        { timeoutMs: this.#options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS }
+        { timeoutMs }
       );
-      const info = (initialized as { agentInfo?: { name?: string; version?: string } }).agentInfo;
-      this.#agentInfo = info === undefined ? undefined : { ...info };
-      this.#dshVersion = await detectDshVersion(command.command);
-      // #attempts НЕ сбрасываем здесь: иначе crash loop после initialize
-      // никогда не достигает лимита. Сброс — после стабильного аптайма.
-      this.#startedAt = Date.now();
-      this.#instructions = undefined;
-      this.#lastError = undefined;
-      this.#setState('running');
-      this.#log(
-        `ACP: рантайм готов (dsh ${this.#dshVersion ?? 'version?'}, acp ${info?.version ?? '?'})`
-      );
-    } catch (error) {
-      if (this.#stopping || this.#disposed) {
-        // Остановка во время initialize — это не failed.
-        this.#peer?.dispose(new AcpError('ACP-рантайм остановлен'));
-        this.#peer = undefined;
-        const current = this.#child;
-        this.#child = undefined;
-        if (current !== undefined) {
-          this.#killTree(current, 'SIGKILL');
+    } finally {
+      clearInterval(timer);
+    }
+  }
+
+  /** SIGTERM → SIGKILL с ожиданием exit (перед повтором initialize). */
+  async #killAndWait(child: ChildProcess, graceMs: number): Promise<void> {
+    if (child.exitCode !== null || child.signalCode !== null) {
+      return;
+    }
+    await new Promise<void>((resolve) => {
+      let settled = false;
+      const done = (): void => {
+        if (settled) {
+          return;
         }
-        this.#setState('stopped');
-        return;
-      }
-      this.#fail(`initialize не удался: ${describeError(error)}`);
+        settled = true;
+        clearTimeout(timer);
+        resolve();
+      };
+      const timer = setTimeout(() => {
+        this.#killTree(child, 'SIGKILL');
+        done();
+      }, graceMs);
+      child.once('exit', done);
+      this.#killTree(child, 'SIGTERM');
+    });
+  }
+
+  /**
+   * Контекст запуска в тексте ошибки: cwd, команда, timeout и stderr.
+   * PATH целиком — в логе и `diagnostics.envPath`: в диалоге он превращал
+   * ошибку в нечитаемую стену; для разбора хватает лога.
+   */
+  #initializeDiagnostics(): string {
+    const parts = [`cwd=${this.#workspacePath}`];
+    if (this.#dshHome !== undefined) {
+      parts.push(`DSH_HOME=${this.#dshHome}`);
+    }
+    if (this.#command !== undefined) {
+      parts.push(`команда=${[this.#command.command, ...this.#command.args].join(' ')}`);
+    }
+    parts.push(`initializeTimeoutMs=${String(this.#initializeTimeoutMs)}`);
+    const stderr = this.#stderrTail(3);
+    if (stderr.length > 0) {
+      parts.push(`stderr: ${stderr.join(' | ')}`);
+    }
+    return ` (${parts.join('; ')}). Подробности и PATH — в логе DSH и «Открыть лог»; при необходимости увеличьте dsh.runtime.initializeTimeoutMs.`;
+  }
+
+  #stderrTail(limit: number): readonly string[] {
+    return this.#stderrLines.slice(-limit);
+  }
+
+  #emitProgress(progress: RuntimeProgress): void {
+    try {
+      this.#options.onProgress?.(progress);
+    } catch {
+      // статус-бар/панель не должны ломать супервизор
     }
   }
 
@@ -661,6 +926,14 @@ export class AcpRuntime {
       this.#log(
         'ACP: код 127 — dsh не смог найти node (env node). Проверьте PATH или укажите путь к node/dsh в dsh.executablePath.'
       );
+    }
+    if (this.#retryingInitialize) {
+      // Процесс погашен намеренно перед повтором initialize: это не падение
+      // и не повод для backoff-рестарта.
+      this.#peer?.dispose(new AcpError('initialize повторяется'));
+      this.#peer = undefined;
+      this.#child = undefined;
+      return;
     }
     const wasStopping = this.#stopping;
     const uptime = this.#startedAt === 0 ? 0 : Date.now() - this.#startedAt;
@@ -934,6 +1207,16 @@ async function detectDshVersion(command: string): Promise<string | undefined> {
 
 function describeError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/** `initialize` не ответил за отведённое время (повод для повтора). */
+function isInitializeTimeout(error: unknown): boolean {
+  return error instanceof Error && /таймаут запроса initialize/i.test(error.message);
+}
+
+/** Миллисекунды → «N с» для прогресса/ошибок. */
+function formatSeconds(ms: number): number {
+  return Math.max(1, Math.round(ms / 1000));
 }
 
 export type { AcpSessionSummary };

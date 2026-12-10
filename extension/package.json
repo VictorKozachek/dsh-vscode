@@ -207,6 +207,12 @@
           "default": "acp",
           "description": "Профиль DSH-рантайма: acp (automation-only JSON-RPC stdio) или web (HTTP GUI)."
         },
+        "dsh.runtime.initializeTimeoutMs": {
+          "type": "number",
+          "default": 90000,
+          "minimum": 1000,
+          "description": "Сколько миллисекунд ждать handshake ACP (initialize) при запуске DSH. Большие воркспейсы и несколько окон VS Code стартуют дольше 30 с — дефолт 90 000."
+        },
         "dsh.autoStart": {
           "type": "boolean",
           "default": true,
