@@ -69,7 +69,7 @@ import {
 } from './workspace/remote';
 import { resolveWorkspace, type ResolvedWorkspace } from './workspace/resolver';
 import { discoverRuntime } from './runtime/discovery';
-import { AcpRuntime, type RuntimeState } from './runtime/acpRuntime';
+import { AcpRuntime, type RuntimeProgress, type RuntimeState } from './runtime/acpRuntime';
 import { deliverToSession } from './kanban/delivery';
 
 /**
@@ -134,6 +134,11 @@ let dshRuntime: AcpRuntime | undefined;
 export function getDshRuntime(): AcpRuntime | undefined {
   return dshRuntime;
 }
+
+/** Последнее состояние ACP-рантайма (#039): failed не перетирается lifecycle. */
+let lastRuntimeState: RuntimeState | undefined;
+/** Диалог ошибки запуска показываем один раз на падение, а не на каждый переход. */
+let runtimeFailureShown = false;
 
 /**
  * Менеджер сессий появляется после подключения моста DSH и воркспейса (#011).
@@ -491,6 +496,8 @@ export function activate(context: vscode.ExtensionContext): void {
       // dispose делает lifecycle.
       dshRuntime = undefined;
       activeRuntime = undefined;
+      lastRuntimeState = undefined;
+      runtimeFailureShown = false;
       contextInspector?.setPack(null);
       return;
     }
@@ -550,10 +557,20 @@ export function activate(context: vscode.ExtensionContext): void {
     collectDiagnostics: () => collectWorkspaceDiagnostics(),
     onStatus: (state) => updateStatusBar(state),
     panelState: () => currentPanelState(),
-    onRuntimeState: (state) => {
+    onRuntimeState: (state, runtime) => {
       updateStatusBarRuntime(state);
       maybeWarnRemoteRuntime();
+      if (state === 'failed') {
+        void showRuntimeFailure(runtime).catch((error: unknown) => {
+          outputChannel?.appendLine(
+            `DSH: не удалось показать ошибку рантайма: ${error instanceof Error ? error.message : String(error)}`
+          );
+        });
+      } else if (state === 'running') {
+        runtimeFailureShown = false;
+      }
     },
+    onRuntimeProgress: (progress) => updateStatusBarProgress(progress),
     postMessage: async (message) => {
       const outgoing = message as ExtensionMessage;
       await chatView.postMessage(outgoing);
@@ -806,6 +823,14 @@ function updateStatusBar(state?: LifecycleState): void {
   if (statusBarItem === undefined) {
     return;
   }
+  // Ошибку запуска рантайма (#039) не перетираем переходом lifecycle в
+  // paused/teardown: пользователь должен видеть, что именно сломалось.
+  if (
+    lastRuntimeState === 'failed' &&
+    (state === 'paused' || state === 'teardown' || state === undefined)
+  ) {
+    return;
+  }
   const label = state === undefined ? 'idle' : LIFECYCLE_LABELS[state];
   statusBarItem.text = `DSH · ${workspaceName()} · ${label}`;
   statusBarItem.show();
@@ -819,6 +844,7 @@ function updateStatusBarRuntime(state: RuntimeState): void {
   if (statusBarItem === undefined) {
     return;
   }
+  lastRuntimeState = state;
   if (state === 'running') {
     const version = dshRuntime?.version ?? {};
     const parts = ['ready'];
@@ -829,10 +855,71 @@ function updateStatusBarRuntime(state: RuntimeState): void {
       parts.push(`ACP ${version.acp}`);
     }
     statusBarItem.text = `DSH · ${workspaceName()} · ${parts.join(' · ')}`;
+    statusBarItem.tooltip = 'DSH for VS Code';
+  } else if (state === 'failed') {
+    const diagnostics = dshRuntime?.diagnostics;
+    statusBarItem.text = `DSH · ${workspaceName()} · failed`;
+    statusBarItem.tooltip =
+      diagnostics?.message === undefined
+        ? 'DSH-рантайм не запустился (откройте лог DSH)'
+        : `DSH: ${diagnostics.message}`;
   } else {
     statusBarItem.text = `DSH · ${workspaceName()} · ${state}`;
   }
   statusBarItem.show();
+}
+
+/** Прогресс запуска (#039): «запуск рантайма…», «initialize N с из M». */
+function updateStatusBarProgress(progress: RuntimeProgress): void {
+  if (statusBarItem === undefined || progress.phase === 'ready') {
+    return;
+  }
+  statusBarItem.text = `DSH · ${workspaceName()} · ${progress.message}`;
+  statusBarItem.tooltip = `DSH: ${progress.message}`;
+  statusBarItem.show();
+}
+
+/**
+ * Понятная ошибка запуска (#039) с действиями: «Повторить», «Открыть лог»,
+ * «Указать путь». stderr и окружение уже в diagnostics/message рантайма.
+ */
+async function showRuntimeFailure(runtime?: DshWorkspaceRuntime): Promise<void> {
+  if (runtimeFailureShown) {
+    return;
+  }
+  runtimeFailureShown = true;
+  const diagnostics = runtime?.acpRuntime.diagnostics ?? dshRuntime?.diagnostics;
+  const message = diagnostics?.message ?? 'DSH-рантайм не запустился';
+  if (statusBarItem !== undefined) {
+    statusBarItem.tooltip = `DSH: ${message}`;
+  }
+  outputChannel?.appendLine(`DSH: ${message}`);
+  if (diagnostics?.stderrTail !== undefined && diagnostics.stderrTail.length > 0) {
+    outputChannel?.appendLine(`DSH stderr:\n${diagnostics.stderrTail.join('\n')}`);
+  }
+  outputChannel?.appendLine(
+    `DSH: cwd=${diagnostics?.cwd ?? '?'}; PATH=${diagnostics?.envPath ?? '?'}; initializeTimeoutMs=${String(diagnostics?.initializeTimeoutMs ?? '?')}`
+  );
+  const choice = await vscode.window.showErrorMessage(
+    `DSH: ${message}`,
+    'Повторить',
+    'Открыть лог',
+    'Указать путь'
+  );
+  if (choice === 'Повторить') {
+    runtimeFailureShown = false;
+    try {
+      await workspaceLifecycle?.retry();
+    } catch (error) {
+      outputChannel?.appendLine(
+        `DSH: повторный запуск не удался: ${error instanceof Error ? error.message : String(error)}`
+      );
+    }
+  } else if (choice === 'Открыть лог') {
+    outputChannel?.show(true);
+  } else if (choice === 'Указать путь') {
+    await vscode.commands.executeCommand('workbench.action.openSettings', 'dsh.executablePath');
+  }
 }
 
 /** Remote-версия #012: missing/old → инструкция вместо падения. */

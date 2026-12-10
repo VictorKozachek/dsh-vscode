@@ -163,6 +163,10 @@ export class WorkspaceLifecycle {
           return;
         }
         await this.#activateLocked(next);
+      }).catch((error: unknown) => {
+        // Ошибку активации уже залогировал/обработал вызывающий слой; здесь
+        // важно не оставить unhandled rejection (app host продолжал работу).
+        this.#log(`Lifecycle: активация воркспейса не удалась: ${describeError(error)}`);
       });
     }, this.#debounceMs);
   }
@@ -175,6 +179,27 @@ export class WorkspaceLifecycle {
   /** Пауза активного воркспейса и уход в grace period / teardown. */
   deactivate(): Promise<void> {
     return this.#enqueue(() => this.#deactivateLocked());
+  }
+
+  /**
+   * Повторный запуск активного воркспейса (#039): кнопка «Повторить» после
+   * failed. Старый рантайм закрывается, создаётся новый — иначе start() на
+   * уже disposed экземпляре бросит «рантайм закрыт».
+   */
+  retryActive(): Promise<void> {
+    return this.#enqueue(async () => {
+      const active = this.#active;
+      if (active === undefined) {
+        return;
+      }
+      this.#active = undefined;
+      this.#emitActive();
+      await this.#disposeRuntime(active);
+      await this.#activateLockedInner({
+        id: active.workspaceId,
+        path: active.workspacePath
+      });
+    });
   }
 
   /** Немедленный shutdown всех процессов (extension deactivate). */

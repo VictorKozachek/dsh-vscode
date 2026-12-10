@@ -19,7 +19,7 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 async function waitFor(predicate, { timeoutMs = 5000, label = 'условие' } = {}) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    if (predicate()) {
+    if (await predicate()) {
       return;
     }
     await sleep(10);
@@ -413,6 +413,241 @@ test('resumeSession + promptSession: доставка в сохранённую 
     assert.ok(result !== undefined);
   } finally {
     await runtime.dispose();
+  }
+});
+
+test('initialize #039: настраиваемый таймаут ждёт медленный handshake и даёт прогресс', async () => {
+  const progress = [];
+  const { runtime, lines } = await harness(
+    { FAKE_ACP_INIT_DELAY: '300' },
+    {
+      initializeTimeoutMs: 2000,
+      onProgress: (item) => progress.push(item)
+    }
+  );
+  try {
+    await runtime.start();
+    assert.equal(runtime.state, 'running', lines.join('\n'));
+    assert.equal(runtime.diagnostics.initializeTimeoutMs, 2000);
+    const phases = progress.map((item) => item.phase);
+    assert.ok(phases.includes('discovery'), 'прогресс поиска');
+    assert.ok(phases.includes('spawn'), 'прогресс запуска');
+    assert.ok(phases.includes('initialize'), 'прогресс ожидания initialize');
+    assert.ok(phases.includes('ready'), 'прогресс готовности');
+    assert.ok(
+      progress.some((item) => /initialize/.test(item.message)),
+      'сообщение ожидания initialize'
+    );
+  } finally {
+    await runtime.dispose();
+  }
+});
+
+test('initialize #039: таймаут → один автоматический повтор, второй процесс отвечает', async () => {
+  const slowOnce = path.join(tmpRoot, `slow-once-${String(Date.now())}.marker`);
+  const { runtime, lines } = await harness(
+    { FAKE_ACP_INIT_SLOW_ONCE_FILE: slowOnce, FAKE_ACP_INIT_SLOW_MS: '1500' },
+    { initializeTimeoutMs: 500, shutdownGraceMs: 1000 }
+  );
+  try {
+    await runtime.start();
+    assert.equal(runtime.state, 'running', lines.join('\n'));
+    assert.match(lines.join('\n'), /initialize не ответил за 500 мс .* — повторяем/s);
+    assert.ok(existsSync(slowOnce), 'первая (медленная) попытка действительно была');
+    await runtime.request('session.list', { workspaceId: 'ws-1' });
+  } finally {
+    await runtime.dispose();
+  }
+});
+
+test('initialize #039: таймаут после повтора — failed с cwd/stderr, PATH в diagnostics, дерево процессов чисто', async () => {
+  const pidFile = path.join(tmpRoot, `init-timeout-grandchild-${String(Date.now())}.pid`);
+  const { runtime, lines } = await harness(
+    {
+      FAKE_ACP_INIT_DELAY: '60000',
+      FAKE_ACP_INIT_STDERR: 'boot: загружаю большой DSH_HOME (sessions/memory)',
+      FAKE_ACP_GRANDCHILD_PID_FILE: pidFile
+    },
+    { initializeTimeoutMs: 500, initializeRetries: 1, shutdownGraceMs: 1000 }
+  );
+
+  const readPid = async () => {
+    try {
+      const value = Number((await readFile(pidFile, 'utf8')).trim());
+      return Number.isFinite(value) ? value : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+  const pids = [];
+  try {
+    const starting = runtime.start();
+    await waitFor(async () => pids.length === 0 && (await readPid()) !== undefined, {
+      label: 'первый процесс запущен'
+    });
+    pids.push(await readPid());
+    await waitFor(
+      async () => {
+        const pid = await readPid();
+        return pid !== undefined && pid !== pids[0];
+      },
+      { label: 'второй процесс после повтора' }
+    );
+    pids.push(await readPid());
+    await starting;
+
+    assert.equal(runtime.state, 'failed');
+    assert.equal(runtime.processId, undefined);
+    const diagnostics = runtime.diagnostics;
+    assert.match(diagnostics.message, /initialize не удался после повторной попытки/);
+    assert.match(diagnostics.message, /initializeTimeoutMs=500/);
+    assert.match(diagnostics.message, /cwd=/);
+    assert.match(diagnostics.message, /boot: загружаю большой DSH_HOME/);
+    assert.ok(diagnostics.envPath?.includes('/'), 'PATH процесса в diagnostics');
+    assert.ok(
+      diagnostics.stderrTail?.some((line) => line.includes('DSH_HOME')),
+      'stderr попал в diagnostics'
+    );
+    assert.match(lines.join('\n'), /initialize не ответил за 500 мс \(попытка 1\/2\)/);
+    for (const pid of pids) {
+      await waitFor(() => !isAlive(pid), { label: `процесс ${String(pid)} завершён` });
+    }
+  } finally {
+    await runtime.stop();
+  }
+});
+
+test('initializeTimeoutMsFromConfig #039: дефолт 90 с, числа/строки, мусор → дефолт', async () => {
+  const { initializeTimeoutMsFromConfig, DEFAULT_INITIALIZE_TIMEOUT_MS } = await import(
+    '../extension/src/runtime/acpRuntime.ts'
+  );
+  assert.equal(DEFAULT_INITIALIZE_TIMEOUT_MS, 90_000);
+  assert.equal(initializeTimeoutMsFromConfig(undefined), 90_000);
+  assert.equal(initializeTimeoutMsFromConfig(150), 150);
+  assert.equal(initializeTimeoutMsFromConfig('45000'), 45_000);
+  assert.equal(initializeTimeoutMsFromConfig(0), 90_000);
+  assert.equal(initializeTimeoutMsFromConfig(-5), 90_000);
+  assert.equal(initializeTimeoutMsFromConfig('abc'), 90_000);
+  assert.equal(initializeTimeoutMsFromConfig(Number.NaN), 90_000);
+});
+
+test('#039 review: SIGTERM проигнорирован → SIGKILL, повтор отвечает, старый процесс мёртв', async () => {
+  const slowOnce = path.join(tmpRoot, `sigkill-slow-${String(Date.now())}.marker`);
+  const pidFile = path.join(tmpRoot, `sigkill-grandchild-${String(Date.now())}.pid`);
+  const { runtime, lines } = await harness(
+    {
+      FAKE_ACP_IGNORE_SIGTERM: '1',
+      FAKE_ACP_INIT_SLOW_ONCE_FILE: slowOnce,
+      FAKE_ACP_INIT_SLOW_MS: '1500',
+      FAKE_ACP_GRANDCHILD_PID_FILE: pidFile
+    },
+    { initializeTimeoutMs: 300, initializeRetries: 1, shutdownGraceMs: 300 }
+  );
+  const readPid = async () => {
+    try {
+      const value = Number((await readFile(pidFile, 'utf8')).trim());
+      return Number.isFinite(value) ? value : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+  let firstPid;
+  let secondPid;
+  try {
+    const starting = runtime.start();
+    await waitFor(async () => (await readPid()) !== undefined, {
+      label: 'первый процесс запущен'
+    });
+    firstPid = await readPid();
+    await waitFor(
+      async () => {
+        const pid = await readPid();
+        return pid !== undefined && pid !== firstPid;
+      },
+      { label: 'второй процесс после SIGKILL' }
+    );
+    secondPid = await readPid();
+    await starting;
+
+    assert.equal(runtime.state, 'running', lines.join('\n'));
+    assert.equal(runtime.diagnostics.initializeAttempts, 2);
+    assert.equal(typeof runtime.processId, 'number');
+    assert.match(lines.join('\n'), /initialize не ответил за 300 мс \(попытка 1\/2\)/);
+    await waitFor(() => !isAlive(firstPid), { label: 'первый процесс убит' });
+    assert.equal(isAlive(secondPid), true, 'второй процесс жив и управляем');
+  } finally {
+    await runtime.dispose();
+  }
+  if (secondPid !== undefined) {
+    await waitFor(() => !isAlive(secondPid), { label: 'второй процесс остановлен' });
+  }
+});
+
+test('#039 review: stop() во время повтора не спавнит процесс после остановки', async () => {
+  const pidFile = path.join(tmpRoot, `stop-retry-grandchild-${String(Date.now())}.pid`);
+  const { runtime, lines } = await harness(
+    {
+      FAKE_ACP_IGNORE_SIGTERM: '1',
+      FAKE_ACP_INIT_DELAY: '60000',
+      FAKE_ACP_GRANDCHILD_PID_FILE: pidFile
+    },
+    { initializeTimeoutMs: 150, initializeRetries: 2, shutdownGraceMs: 300 }
+  );
+  const readPid = async () => {
+    try {
+      const value = Number((await readFile(pidFile, 'utf8')).trim());
+      return Number.isFinite(value) ? value : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+  let firstPid;
+  try {
+    const starting = runtime.start();
+    await waitFor(async () => (await readPid()) !== undefined, {
+      label: 'процесс запущен'
+    });
+    firstPid = await readPid();
+    await waitFor(() => /повторяем после остановки процесса/.test(lines.join('\n')), {
+      label: 'повтор начался'
+    });
+    await runtime.stop();
+    await starting;
+
+    assert.equal(runtime.state, 'stopped');
+    assert.equal(runtime.processId, undefined);
+    await waitFor(() => !isAlive(firstPid), { label: 'первый процесс остановлен' });
+    assert.equal(await readPid(), firstPid, 'второй процесс не спавнился после stop()');
+    await sleep(300);
+    assert.equal(await readPid(), firstPid, 'спустя время нового процесса тоже нет');
+  } finally {
+    await runtime.dispose();
+  }
+});
+
+test('#039 review: таймаут AcpPeer — типизированный признак, а не regexp по тексту', async () => {
+  const { AcpPeer } = await import('../extension/src/runtime/acpPeer.ts');
+  const { PassThrough } = await import('node:stream');
+  const input = new PassThrough();
+  const output = new PassThrough();
+  const peer = new AcpPeer({
+    input,
+    output,
+    requestTimeoutMs: 20,
+    log: () => undefined,
+    onNotification: () => undefined
+  });
+  try {
+    await assert.rejects(
+      () => peer.request('initialize', {}, { timeoutMs: 20 }),
+      (error) => {
+        assert.equal(error.timeout, true);
+        assert.equal(error.method, 'initialize');
+        return true;
+      }
+    );
+  } finally {
+    peer.dispose(new Error('done'));
   }
 });
 
