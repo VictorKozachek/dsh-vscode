@@ -209,6 +209,11 @@
         "command": "dsh.sessions.openPanel",
         "title": "Open Sessions Panel",
         "category": "DSH"
+      },
+      {
+        "command": "dsh.setupRuntime",
+        "title": "Setup Runtime",
+        "category": "DSH"
       }
     ],
     "configuration": {
