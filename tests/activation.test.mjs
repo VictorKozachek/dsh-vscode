@@ -167,7 +167,7 @@ function createFakeVscode({ settings = {} } = {}) {
         };
       },
       async showInputBox() {
-        return undefined;
+        return state.inputValue;
       },
       createWebviewPanel(viewType, title, column, options) {
         const panel = {
@@ -458,8 +458,10 @@ test('активация: все команды каркаса зарегист�
     'dsh.sessions.refresh',
     'dsh.sessions.rename',
     'dsh.sessions.resume',
+    'dsh.sessions.search',
     'dsh.sessions.select',
     'dsh.sessions.stop',
+    'dsh.sessions.toggleRoles',
     'dsh.showBoard',
     'dsh.showContextInspector',
     'dsh.stopAgent',
@@ -1354,5 +1356,58 @@ test('ожидающая роль карточка получает наряд �
     state.output.some((line) => /dispatcher: нарядов 1/.test(line)),
     'диспетчер сработал после подключения рантайма'
   );
+  await extension.deactivate();
+});
+
+test('#040: Sessions — команды поиска и переключателя ролей сохраняют состояние', async () => {
+  const { fake, state } = createFakeVscode({
+    settings: { 'dsh.sessions.filter': 'mine' }
+  });
+  const workspaceState = new Map();
+  const extension = loadExtensionWithFakeVscode(fake);
+  extension.activate({
+    subscriptions: [],
+    extensionUri: { path: '/ext', fsPath: '/ext', toString: () => 'file:///ext' },
+    workspaceState: {
+      get(key, fallback) {
+        return workspaceState.has(key) ? workspaceState.get(key) : fallback;
+      },
+      async update(key, value) {
+        workspaceState.set(key, value);
+      }
+    }
+  });
+
+  assert.ok(state.commands.has('dsh.sessions.search'), 'команда поиска зарегистрирована');
+  assert.ok(
+    state.commands.has('dsh.sessions.toggleRoles'),
+    'переключатель сессий ролей зарегистрирован'
+  );
+
+  await state.commands.get('dsh.sessions.toggleRoles')();
+  await tick();
+  assert.equal(state.settings['dsh.sessions.filter'], 'all', 'роли показаны');
+
+  await state.commands.get('dsh.sessions.toggleRoles')();
+  await tick();
+  assert.equal(state.settings['dsh.sessions.filter'], 'mine', 'роли снова скрыты');
+
+  state.inputValue = 'worker';
+  await state.commands.get('dsh.sessions.search')();
+  await tick();
+  assert.equal(workspaceState.get('dsh.sessions.query'), 'worker', 'поиск запомнен');
+
+  state.inputValue = '';
+  await state.commands.get('dsh.sessions.search')();
+  await tick();
+  assert.equal(workspaceState.get('dsh.sessions.query'), '', 'пустой ввод сбрасывает поиск');
+
+  assert.ok(
+    state.executed.some(
+      (item) => item.id === 'setContext' && item.args[0] === 'dsh.sessions.filter'
+    ),
+    'контекст фильтра выставлен для меню'
+  );
+
   await extension.deactivate();
 });

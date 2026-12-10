@@ -14,7 +14,11 @@ import { SessionsController } from './sessionsController';
 import { SessionManagerSource } from './sessionsSource';
 import type { DshSessionSummary } from '@dsh-vscode/protocol';
 import { buildSessionsNodes, type SessionsNode } from './sessionsNodes';
-import type { SessionsViewState } from './sessionsModel';
+import {
+  sessionsFilterFromSetting,
+  type SessionsFilter,
+  type SessionsViewState
+} from './sessionsModel';
 
 /** Идентификаторы панели и команд. */
 export const SESSIONS_VIEW_ID = 'dsh.sessions';
@@ -26,7 +30,9 @@ export const SESSIONS_COMMANDS = {
   stop: 'dsh.sessions.stop',
   rename: 'dsh.sessions.rename',
   remove: 'dsh.sessions.delete',
-  openTranscript: 'dsh.sessions.openTranscript'
+  openTranscript: 'dsh.sessions.openTranscript',
+  search: 'dsh.sessions.search',
+  toggleRoles: 'dsh.sessions.toggleRoles'
 } as const;
 
 export interface SessionsViewOptions {
@@ -139,7 +145,13 @@ export class SessionsTreeProvider implements vscode.TreeDataProvider<TreeNode> {
     item.tooltip = node.item.tooltip;
     item.contextValue = node.item.contextValue;
     item.iconPath = new vscode.ThemeIcon(
-      node.item.badge === 'active' ? 'pass-filled' : node.item.badge === 'error' ? 'error' : 'circle-outline'
+      node.item.badge === 'active'
+        ? 'pass-filled'
+        : node.item.badge === 'error'
+          ? 'error'
+          : node.item.role !== undefined
+            ? 'account'
+            : 'circle-outline'
     );
     item.command = {
       command: SESSIONS_COMMANDS.select,
@@ -193,10 +205,25 @@ export function registerSessionsView(
   notifyStoredChanged = () => {
     void controller.refreshIfVisible();
   };
+  const configuration = vscode.workspace.getConfiguration('dsh');
+  const filterSetting = (): SessionsFilter =>
+    sessionsFilterFromSetting(configuration.get('sessions.filter'));
   const controller = new SessionsController({
     source,
     view: { render: (state) => provider.render(state) },
-    logger: options.log
+    logger: options.log,
+    getFilter: filterSetting,
+    setFilter: async (filter) => {
+      await configuration.update(
+        'sessions.filter',
+        filter,
+        vscode.ConfigurationTarget.Workspace
+      );
+    },
+    getQuery: () => context.workspaceState?.get<string>('dsh.sessions.query'),
+    setQuery: async (query) => {
+      await context.workspaceState?.update('dsh.sessions.query', query);
+    }
   });
 
   const notify = async (message: string): Promise<void> => {
@@ -273,6 +300,20 @@ export function registerSessionsView(
       if (!ok) {
         await notify('DSH: транскрипт сессии недоступен.');
       }
+    }),
+    vscode.commands.registerCommand(SESSIONS_COMMANDS.search, async () => {
+      const query = await vscode.window.showInputBox({
+        prompt: 'Поиск сессий по названию',
+        value: controller.query,
+        placeHolder: 'Введите часть названия или пусто, чтобы сбросить'
+      });
+      if (query === undefined) {
+        return;
+      }
+      await controller.setQuery(query);
+    }),
+    vscode.commands.registerCommand(SESSIONS_COMMANDS.toggleRoles, async () => {
+      await controller.toggleRoles();
     })
   ];
 
@@ -280,6 +321,12 @@ export function registerSessionsView(
     const state = provider.state;
     await vscode.commands.executeCommand('setContext', 'dsh.sessions.empty', state.kind === 'empty');
     await vscode.commands.executeCommand('setContext', 'dsh.sessions.error', state.kind === 'error');
+    await vscode.commands.executeCommand('setContext', 'dsh.sessions.filter', controller.filter);
+    await vscode.commands.executeCommand(
+      'setContext',
+      'dsh.sessions.rolesHidden',
+      controller.filter === 'mine'
+    );
   };
   provider.onDidChangeTreeData(() => {
     void updateContext();
@@ -295,9 +342,17 @@ export function registerSessionsView(
     controller.setVisible(event.visible);
   });
 
+  // Изменение настройки фильтра в Settings тоже применяется без перезапуска.
+  const configurationListener = vscode.workspace.onDidChangeConfiguration?.((event) => {
+    if (event.affectsConfiguration('dsh.sessions.filter')) {
+      void controller.setFilter(filterSetting(), false);
+    }
+  });
+
   return {
     dispose(): void {
       visibility?.dispose();
+      configurationListener?.dispose();
       notifyManagerChanged = undefined;
       notifyStoredChanged = undefined;
       controller.dispose();

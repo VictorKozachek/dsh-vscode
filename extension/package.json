@@ -192,6 +192,18 @@
         "command": "dsh.showBoard",
         "title": "Показать доску",
         "category": "DSH"
+      },
+      {
+        "command": "dsh.sessions.search",
+        "title": "Поиск сессий",
+        "category": "DSH",
+        "icon": "$(search)"
+      },
+      {
+        "command": "dsh.sessions.toggleRoles",
+        "title": "Показать/Скрыть сессии ролей",
+        "category": "DSH",
+        "icon": "$(eye)"
       }
     ],
     "configuration": {
@@ -307,6 +319,21 @@
           ],
           "default": "onSessionSelect",
           "description": "Открывать большой чат в редакторе: при выборе сессии, всегда или вручную"
+        },
+        "dsh.sessions.filter": {
+          "type": "string",
+          "enum": [
+            "mine",
+            "all",
+            "roles-only"
+          ],
+          "enumDescriptions": [
+            "Только свои сессии (standard/без роли), сессии ролей скрыты.",
+            "Все сессии воркспейса: и свои, и роли.",
+            "Только сессии ролей и агентов (worker/reviewer/verifier/…)."
+          ],
+          "default": "mine",
+          "description": "Что показывать в панели Sessions: свои сессии, все или только роли/агенты."
         }
       }
     },
@@ -338,6 +365,16 @@
           "command": "dsh.openChat",
           "when": "view == dsh.chat",
           "group": "navigation"
+        },
+        {
+          "command": "dsh.sessions.search",
+          "when": "view == dsh.sessions",
+          "group": "navigation@3"
+        },
+        {
+          "command": "dsh.sessions.toggleRoles",
+          "when": "view == dsh.sessions",
+          "group": "navigation@4"
         }
       ],
       "view/item/context": [
