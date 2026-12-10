@@ -22,6 +22,26 @@ export interface RelativeTime {
   readonly title: string;
 }
 
+/** Относительное время обновляется раз в минуту без полной перерисовки. */
+export const RELATIVE_TIME_REFRESH_MS = 60_000;
+
+/** Следующий индекс строки для стрелок ↑/↓ (с зажимом в границах). */
+export function nextRowIndex(index: number, length: number, delta: number): number {
+  if (length <= 0) {
+    return -1;
+  }
+  if (index < 0) {
+    // Фокуса ещё нет: ↓ ведёт на первую строку, ↑ — на последнюю.
+    return delta > 0 ? 0 : length - 1;
+  }
+  return Math.min(length - 1, Math.max(0, index + delta));
+}
+
+/** Enter/Space активируют строку сессии. */
+export function isActivationKey(key: string): boolean {
+  return key === 'Enter' || key === ' ';
+}
+
 /** «сейчас», «5 мин», «4 ч», «2 д», «3 мес», иначе дата. */
 export function formatRelativeTime(updatedAt: string, now: Date = new Date()): RelativeTime {
   const timestamp = Date.parse(updatedAt);

@@ -5,6 +5,9 @@ import {
   actionsFor,
   filterAndSortSessions,
   formatRelativeTime,
+  isActivationKey,
+  nextRowIndex,
+  RELATIVE_TIME_REFRESH_MS,
   type SessionAction,
   type SessionRowDto,
   type SessionsGroupDto
@@ -29,7 +32,7 @@ export function SessionsPanel({
   const listRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    const timer = setInterval(() => setNow(new Date()), 60_000);
+    const timer = setInterval(() => setNow(new Date()), RELATIVE_TIME_REFRESH_MS);
     return () => clearInterval(timer);
   }, []);
 
@@ -45,8 +48,10 @@ export function SessionsPanel({
     }
     const active = document.activeElement;
     const index = [...rows].findIndex((row) => row === active);
-    const next = Math.min(rows.length - 1, Math.max(0, (index === -1 ? 0 : index) + delta));
-    rows[next]?.focus();
+    const next = nextRowIndex(index, rows.length, delta);
+    if (next >= 0) {
+      rows[next]?.focus();
+    }
   };
 
   return (
@@ -107,7 +112,7 @@ export function SessionsPanel({
               data-session-row
               onClick={() => onSelect(session.id)}
               onKeyDown={(event) => {
-                if (event.key === 'Enter' || event.key === ' ') {
+                if (isActivationKey(event.key)) {
                   event.preventDefault();
                   onSelect(session.id);
                 }

@@ -28,7 +28,16 @@ export class KanbanProvider implements vscode.TreeDataProvider<Node> {
   #columns: readonly KanbanColumn[] = [];
   #loading = false;
 
-  constructor(private readonly log: (line: string) => void) {}
+  readonly #log: (line: string) => void;
+  readonly #onColumns: ((columns: readonly KanbanColumn[]) => void) | undefined;
+
+  constructor(
+    log: (line: string) => void,
+    onColumns?: ((columns: readonly KanbanColumn[]) => void) | undefined
+  ) {
+    this.#log = log;
+    this.#onColumns = onColumns;
+  }
 
   get columns(): readonly KanbanColumn[] {
     return this.#columns;
@@ -56,12 +65,13 @@ export class KanbanProvider implements vscode.TreeDataProvider<Node> {
         (filePath) => readFile(filePath, 'utf8')
       );
       this.#columns = groupKanbanCards(cards);
-      this.log(`kanban: загружено карточек ${String(cards.length)}`);
+      this.#log(`kanban: загружено карточек ${String(cards.length)}`);
     } catch (error) {
-      this.log(`kanban: не удалось загрузить — ${error instanceof Error ? error.message : String(error)}`);
+      this.#log(`kanban: не удалось загрузить — ${error instanceof Error ? error.message : String(error)}`);
     } finally {
       this.#loading = false;
       this.#onDidChange.fire(undefined);
+      this.#onColumns?.(this.#columns);
     }
   }
 
@@ -103,9 +113,14 @@ export class KanbanProvider implements vscode.TreeDataProvider<Node> {
 /** Регистрирует view, watcher (debounce) и команды refresh/open. */
 export function registerKanban(
   context: vscode.ExtensionContext,
-  options: { readonly log: (line: string) => void; readonly debounceMs?: number | undefined }
+  options: {
+    readonly log: (line: string) => void;
+    readonly debounceMs?: number | undefined;
+    /** Уведомление webview-доски после refresh (#036). */
+    readonly onColumns?: ((columns: readonly KanbanColumn[]) => void) | undefined;
+  }
 ): KanbanProvider {
-  const provider = new KanbanProvider(options.log);
+  const provider = new KanbanProvider(options.log, options.onColumns);
   context.subscriptions.push(
     vscode.window.registerTreeDataProvider(KANBAN_VIEW_ID, provider)
   );

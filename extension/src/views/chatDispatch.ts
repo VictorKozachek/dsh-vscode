@@ -58,6 +58,19 @@ export interface ChatSessionDispatchPort {
 }
 
 /** Зависимости диспетчера. */
+/** Порт доски Kanban (#036). */
+export interface BoardDispatchPort {
+  refresh(): Promise<void> | void;
+  install(): Promise<void> | void;
+  openCard(filePath: string): Promise<void> | void;
+  create(): Promise<void> | void;
+  close(): Promise<void> | void;
+  action(id: string, action: 'promote' | 'backlog' | 'merge'): Promise<void> | void;
+  newTask(): Promise<void> | void;
+  openBranch(id: string, branch: string): Promise<void> | void;
+  openDiff(filePath: string): Promise<void> | void;
+}
+
 export interface ChatDispatchOptions {
   /** Потоковый чат (#008); без него — эхо-режим каркаса (#005). */
   readonly chat?: ChatController | undefined;
@@ -75,6 +88,10 @@ export interface ChatDispatchOptions {
   readonly settings?: SettingsDispatchPort | undefined;
   /** Панель сессий (#026). */
   readonly sessions?: SessionsDispatchPort | undefined;
+  /** Доска Kanban (#036). */
+  readonly board?: BoardDispatchPort | undefined;
+  readonly onShowBoard?: (() => Promise<void> | void) | undefined;
+  readonly onPanelTab?: ((tab: 'chat' | 'board') => Promise<void> | void) | undefined;
 }
 
 /**
@@ -144,8 +161,52 @@ export async function dispatchWebviewMessage(
     options.sessions?.close();
     return;
   }
+  if (message.kind === 'showBoard') {
+    await options.onShowBoard?.();
+    return;
+  }
+  if (message.kind === 'panelTab') {
+    await options.onPanelTab?.(message.tab);
+    return;
+  }
   if (message.kind === 'settingsApply') {
     await options.settings?.apply(message.values);
+    return;
+  }
+  if (message.kind === 'boardRefresh') {
+    await options.board?.refresh();
+    return;
+  }
+  if (message.kind === 'boardInstall') {
+    await options.board?.install();
+    return;
+  }
+  if (message.kind === 'boardOpenCard') {
+    await options.board?.openCard(message.path);
+    return;
+  }
+  if (message.kind === 'boardCreate') {
+    await options.board?.create();
+    return;
+  }
+  if (message.kind === 'boardClose') {
+    await options.board?.close();
+    return;
+  }
+  if (message.kind === 'boardNewTask') {
+    await options.board?.newTask();
+    return;
+  }
+  if (message.kind === 'boardAction') {
+    await options.board?.action(message.id, message.action);
+    return;
+  }
+  if (message.kind === 'boardOpenBranch') {
+    await options.board?.openBranch(message.id, message.branch);
+    return;
+  }
+  if (message.kind === 'boardOpenDiff') {
+    await options.board?.openDiff(message.path);
     return;
   }
 

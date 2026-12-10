@@ -3,11 +3,13 @@ import test from 'node:test';
 
 import {
   AcpUnsupportedMethodError,
+  findModelOptionValue,
   mapAcpNotification,
   mapCreateResult,
   mapListResult,
   mapPromptOutcome,
   mapResumeResult,
+  parseModelConfigOptions,
   toAcpCall
 } from '../extension/src/runtime/acpProtocol.ts';
 
@@ -186,4 +188,65 @@ test('session.create передаёт model/preset/sandbox/approval в ACP', () 
     sandbox: 'danger-full-access',
     approval: 'never'
   });
+});
+
+
+const MODEL_CONFIG_OPTIONS = [
+  {
+    id: 'model',
+    name: 'Model',
+    category: 'model',
+    type: 'select',
+    currentValue: JSON.stringify(['deepseek-official', 'deepseek-v4-flash']),
+    options: [
+      {
+        group: 'deepseek-official',
+        name: 'DeepSeek',
+        options: [
+          { value: JSON.stringify(['deepseek-official', 'deepseek-v4-flash']), name: 'deepseek-v4-flash' },
+          { value: JSON.stringify(['deepseek-official', 'deepseek-chat']), name: 'deepseek-chat' }
+        ]
+      }
+    ]
+  },
+  {
+    id: 'reasoning_effort',
+    name: 'Reasoning effort',
+    category: 'thought_level',
+    type: 'select',
+    currentValue: 'high',
+    options: [{ value: 'high', name: 'High' }]
+  }
+];
+
+test('#041: configOptions → текущая модель и список моделей', () => {
+  const info = parseModelConfigOptions(MODEL_CONFIG_OPTIONS);
+  assert.equal(info.current, 'deepseek-v4-flash');
+  assert.deepEqual(info.models, ['deepseek-v4-flash', 'deepseek-chat']);
+
+  // provider/model объектом и плоским списком без групп
+  const objectValue = parseModelConfigOptions([
+    {
+      id: 'model',
+      category: 'model',
+      currentValue: { provider: 'deepseek-official', model: 'deepseek-flash' },
+      options: [{ value: 'deepseek-flash', name: 'deepseek-flash' }]
+    }
+  ]);
+  assert.equal(objectValue.current, 'deepseek-flash');
+  assert.deepEqual(objectValue.models, ['deepseek-flash']);
+
+  // нет model-опции — пусто, без выдумок
+  assert.deepEqual(parseModelConfigOptions([{ id: 'reasoning_effort' }]), { models: [] });
+  assert.deepEqual(parseModelConfigOptions(undefined), { models: [] });
+});
+
+test('#041: выбранная модель → значение для session/set_config_option', () => {
+  assert.equal(
+    findModelOptionValue(MODEL_CONFIG_OPTIONS, 'deepseek-chat'),
+    JSON.stringify(['deepseek-official', 'deepseek-chat'])
+  );
+  assert.equal(findModelOptionValue(MODEL_CONFIG_OPTIONS, 'DEEPSEEK-CHAT'), findModelOptionValue(MODEL_CONFIG_OPTIONS, 'deepseek-chat'));
+  assert.equal(findModelOptionValue(MODEL_CONFIG_OPTIONS, 'ghost'), undefined);
+  assert.equal(findModelOptionValue([], 'deepseek-chat'), undefined);
 });

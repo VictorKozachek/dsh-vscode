@@ -77,7 +77,18 @@ export const WEBVIEW_MESSAGE_TYPES = [
   'sessionsSelect',
   'sessionsAction',
   'sessionsRefresh',
-  'sessionsClose'
+  'sessionsClose',
+  'showBoard',
+  'panelTab',
+  'boardRefresh',
+  'boardInstall',
+  'boardOpenCard',
+  'boardCreate',
+  'boardClose',
+  'boardNewTask',
+  'boardAction',
+  'boardOpenBranch',
+  'boardOpenDiff'
 ] as const;
 
 /** Сообщения extension host → WebView. */
@@ -157,6 +168,32 @@ export interface SessionsGroupDto {
   readonly activeId: string | null;
   readonly error?: string;
 }
+export interface BoardCardDto {
+  readonly id: string;
+  readonly title: string;
+  readonly status: string;
+  readonly owner: string;
+  readonly branch: string;
+  readonly updated: string;
+  readonly inBranch: boolean;
+  readonly path: string;
+}
+export interface BoardColumnDto {
+  readonly status: string;
+  readonly label: string;
+  readonly cards: readonly BoardCardDto[];
+}
+export interface BoardPluginDto {
+  readonly installed: boolean;
+  readonly profile: string;
+  readonly installCommand: string;
+  readonly reason?: string;
+}
+export interface BoardDataDto {
+  readonly columns: readonly BoardColumnDto[];
+  readonly plugin: BoardPluginDto;
+  readonly empty: boolean;
+}
 
 /** Сообщение из WebView в extension host. */
 export type WebviewToExtension =
@@ -174,7 +211,18 @@ export type WebviewToExtension =
   | { readonly type: 'sessionsSelect'; readonly id: string }
   | { readonly type: 'sessionsAction'; readonly id: string; readonly action: 'rename' | 'stop' | 'delete' }
   | { readonly type: 'sessionsRefresh' }
-  | { readonly type: 'sessionsClose' };
+  | { readonly type: 'sessionsClose' }
+  | { readonly type: 'showBoard' }
+  | { readonly type: 'panelTab'; readonly tab: 'chat' | 'board' }
+  | { readonly type: 'boardRefresh' }
+  | { readonly type: 'boardInstall' }
+  | { readonly type: 'boardOpenCard'; readonly path: string }
+  | { readonly type: 'boardCreate' }
+  | { readonly type: 'boardClose' }
+  | { readonly type: 'boardNewTask' }
+  | { readonly type: 'boardAction'; readonly id: string; readonly action: 'promote' | 'backlog' | 'merge' }
+  | { readonly type: 'boardOpenBranch'; readonly id: string; readonly branch: string }
+  | { readonly type: 'boardOpenDiff'; readonly path: string };
 
 /** Сообщение из extension host в WebView. */
 export type ExtensionToWebview =
@@ -197,4 +245,11 @@ export type ExtensionToWebview =
   | { readonly type: 'composerDraft'; readonly text: string }
   | { readonly type: 'replaceFeed'; readonly records: readonly FeedRecordDto[] }
   | { readonly type: 'settingsOpen'; readonly values: Readonly<Record<string, unknown>> }
-  | { readonly type: 'sessionsOpen'; readonly group: SessionsGroupDto };
+  | { readonly type: 'sessionsOpen'; readonly group: SessionsGroupDto }
+  | { readonly type: 'boardOpen'; readonly data: BoardDataDto }
+  | {
+      readonly type: 'panelMode';
+      readonly editor: boolean;
+      readonly boardAvailable: boolean;
+      readonly activeTab: 'chat' | 'board';
+    };

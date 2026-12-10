@@ -39,15 +39,23 @@ const extraCommands = {
   'dsh.sessions.delete': 'DSH: Delete Session',
   'dsh.sessions.openTranscript': 'DSH: Open Transcript',
   'dsh.sessions.openPanel': 'DSH: Open Sessions Panel',
+  // #040: поиск и переключатель «сессии ролей».
+  'dsh.sessions.search': 'DSH: Поиск сессий',
+  'dsh.sessions.toggleRoles': 'DSH: Показать/Скрыть сессии ролей',
   // #012: выбор primary в multi-root.
   'dsh.choosePrimaryWorkspace': 'DSH: Choose Primary Workspace',
+  'dsh.openChat': 'DSH: Open Chat',
+  'dsh.showBoard': 'DSH: Показать доску',
   // #010: откат последней правки DiffService.
   'dsh.revertLastEdit': 'DSH: Revert Last Edit',
   // #014: read-only Kanban-панель.
   'dsh.kanban.refresh': 'DSH: Refresh Kanban',
   'dsh.kanban.openCard': 'DSH: Open Kanban Card',
+  'dsh.kanban.openBoard': 'DSH: Открыть Kanban-доску',
   // #015: отправка диагностики агенту.
-  'dsh.reportDiagnostics': 'DSH: Report Diagnostics'
+  'dsh.reportDiagnostics': 'DSH: Report Diagnostics',
+  // #033: перенос DSH в правую панель/фокус.
+  'dsh.openRight': 'DSH: Открыть справа'
 };
 
 /** Настройки из §9 спецификации: ключ → тип и значение по умолчанию. */
@@ -77,6 +85,18 @@ const expectedSettings = {
   'dsh.primaryWorkspace': { type: 'string', default: '' },
   'dsh.models': { type: 'array', default: [] },
   'dsh.kanban.enabled': { type: 'boolean', default: true },
+  // Не из §9: фильтр панели Sessions (#040).
+  'dsh.sessions.filter': {
+    type: 'string',
+    default: 'mine',
+    values: ['mine', 'all', 'roles-only']
+  },
+  // Не из §9: поведение большого чата (#032).
+  'dsh.chat.editorOpen': {
+    type: 'string',
+    default: 'onSessionSelect',
+    values: ['onSessionSelect', 'always', 'manual']
+  },
   'dsh.telemetry.enabled': { type: 'boolean', default: false }
 };
 

@@ -10,7 +10,10 @@ import type { DshSessionSummary } from '@dsh-vscode/protocol';
 import type { SessionSnapshot } from '../sessions/sessionManager';
 import {
   buildSessionsView,
+  DEFAULT_SESSIONS_FILTER,
+  sessionsFilterFromSetting,
   SessionRefreshLoop,
+  type SessionsFilter,
   type SessionsViewState
 } from './sessionsModel';
 
@@ -48,6 +51,13 @@ export interface SessionsControllerOptions {
   readonly pollIntervalMs?: number | undefined;
   readonly schedule?: ((callback: () => void, delayMs: number) => unknown) | undefined;
   readonly cancel?: ((handle: unknown) => void) | undefined;
+  /** Начальный фильтр «мои/все/только роли» (#040); по умолчанию `mine`. */
+  readonly getFilter?: (() => unknown) | undefined;
+  /** Сохранение фильтра (настройка `dsh.sessions.filter`). */
+  readonly setFilter?: ((filter: SessionsFilter) => Promise<void> | void) | undefined;
+  /** Сохранённый поисковый запрос (#040). */
+  readonly getQuery?: (() => string | undefined) | undefined;
+  readonly setQuery?: ((query: string) => Promise<void> | void) | undefined;
 }
 
 /** Состояние панели Sessions. */
@@ -56,12 +66,17 @@ export class SessionsController {
   readonly #view: SessionsViewPort;
   readonly #log: (line: string) => void;
   readonly #now: () => Date;
+  readonly #persistFilter: ((filter: SessionsFilter) => Promise<void> | void) | undefined;
+  readonly #persistQuery: ((query: string) => Promise<void> | void) | undefined;
   readonly #loop: SessionRefreshLoop;
   readonly #subscriptions: { dispose(): void }[] = [];
   #sessions: readonly DshSessionSummary[] = [];
+  #filter: SessionsFilter = DEFAULT_SESSIONS_FILTER;
+  #query = '';
   #loading = true;
   #error: string | null = null;
   #chain: Promise<void> = Promise.resolve();
+  #visible = true;
   #started = false;
   #disposed = false;
 
@@ -70,6 +85,10 @@ export class SessionsController {
     this.#view = options.view;
     this.#log = options.logger ?? (() => undefined);
     this.#now = options.now ?? (() => new Date());
+    this.#filter = sessionsFilterFromSetting(options.getFilter?.());
+    this.#query = options.getQuery?.() ?? '';
+    this.#persistFilter = options.setFilter;
+    this.#persistQuery = options.setQuery;
     this.#loop = new SessionRefreshLoop({
       refresh: () => this.refresh(),
       intervalMs: options.pollIntervalMs ?? 5000,
@@ -81,6 +100,48 @@ export class SessionsController {
   /** Текущее состояние — для тестов и провайдера. */
   get state(): SessionsViewState {
     return this.#build();
+  }
+
+  /** Текущий фильтр панели (#040). */
+  get filter(): SessionsFilter {
+    return this.#filter;
+  }
+
+  /** Текущий поисковый запрос (#040). */
+  get query(): string {
+    return this.#query;
+  }
+
+  /** Сменить фильтр и запомнить его (если задан порт сохранения). */
+  async setFilter(filter: SessionsFilter, persist = true): Promise<void> {
+    const next = sessionsFilterFromSetting(filter);
+    if (next === this.#filter) {
+      return;
+    }
+    this.#filter = next;
+    if (persist) {
+      await this.#persistFilter?.(next);
+    }
+    this.#render();
+    await this.refresh();
+  }
+
+  /** Переключатель «Показать/скрыть сессии ролей» (#040). */
+  async toggleRoles(): Promise<void> {
+    await this.setFilter(this.#filter === 'mine' ? 'all' : 'mine');
+  }
+
+  /** Поиск по названию; пустая строка снимает фильтр (#040). */
+  async setQuery(query: string, persist = true): Promise<void> {
+    const next = query.trim();
+    if (next === this.#query) {
+      return;
+    }
+    this.#query = next;
+    if (persist) {
+      await this.#persistQuery?.(next);
+    }
+    this.#render();
   }
 
   /** Подписка на события рантайма, первая загрузка, fallback-опрос. */
@@ -120,12 +181,18 @@ export class SessionsController {
 
   /** Видимость панели: опрос только пока видно. */
   setVisible(visible: boolean): void {
+    this.#visible = visible;
     if (visible) {
       this.#loop.start();
       void this.refresh();
       return;
     }
     this.#loop.stop();
+  }
+
+  /** Refresh, если панель видима (watcher не грузит скрытую панель). */
+  refreshIfVisible(): Promise<void> {
+    return this.#visible ? this.refresh() : Promise.resolve();
   }
 
   /** Ручной refresh (`⟳`). */
@@ -156,10 +223,40 @@ export class SessionsController {
     if (sessionId === this.#source.state.sessionId) {
       return;
     }
+    const summary = this.#sessions.find(
+      (session) => session.id.replace(/^session-/, '') === sessionId.replace(/^session-/, '')
+    );
+    // Сессия занята приложением DSH: не пишем/resume, только read-only история.
+    if (summary?.locked === true && this.#source.openTranscript !== undefined) {
+      try {
+        await this.#source.openTranscript(sessionId);
+      } catch {
+        this.#fail(
+          'Сессия занята приложением DSH — закройте её в DSH, чтобы продолжить здесь (доступна только read-only история).'
+        );
+      }
+      return;
+    }
     try {
       await this.#source.resume(sessionId);
+      // session/resume не проигрывает историю (ADR 0002): показываем read-only.
+      if (this.#source.openTranscript !== undefined) {
+        try {
+          await this.#source.openTranscript(sessionId);
+        } catch {
+          // истории может не быть — переключение уже состоялось
+        }
+      }
       await this.refresh();
     } catch (error) {
+      if (this.#source.openTranscript !== undefined) {
+        try {
+          await this.#source.openTranscript(sessionId);
+          return;
+        } catch {
+          // падаем в обычную ошибку ниже
+        }
+      }
       this.#fail(`не удалось переключить сессию: ${describeError(error)}`);
     }
   }
@@ -250,7 +347,9 @@ export class SessionsController {
       snapshot: this.#source.state,
       now: this.#now(),
       loading: this.#loading,
-      error: this.#error
+      error: this.#error,
+      filter: this.#filter,
+      query: this.#query
     });
   }
 }
