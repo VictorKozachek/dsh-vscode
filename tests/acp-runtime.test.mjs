@@ -530,3 +530,123 @@ test('initializeTimeoutMsFromConfig #039: дефолт 90 с, числа/стр�
   assert.equal(initializeTimeoutMsFromConfig('abc'), 90_000);
   assert.equal(initializeTimeoutMsFromConfig(Number.NaN), 90_000);
 });
+
+test('#039 review: SIGTERM проигнорирован → SIGKILL, повтор отвечает, старый процесс мёртв', async () => {
+  const slowOnce = path.join(tmpRoot, `sigkill-slow-${String(Date.now())}.marker`);
+  const pidFile = path.join(tmpRoot, `sigkill-grandchild-${String(Date.now())}.pid`);
+  const { runtime, lines } = await harness(
+    {
+      FAKE_ACP_IGNORE_SIGTERM: '1',
+      FAKE_ACP_INIT_SLOW_ONCE_FILE: slowOnce,
+      FAKE_ACP_INIT_SLOW_MS: '1500',
+      FAKE_ACP_GRANDCHILD_PID_FILE: pidFile
+    },
+    { initializeTimeoutMs: 300, initializeRetries: 1, shutdownGraceMs: 300 }
+  );
+  const readPid = async () => {
+    try {
+      const value = Number((await readFile(pidFile, 'utf8')).trim());
+      return Number.isFinite(value) ? value : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+  let firstPid;
+  let secondPid;
+  try {
+    const starting = runtime.start();
+    await waitFor(async () => (await readPid()) !== undefined, {
+      label: 'первый процесс запущен'
+    });
+    firstPid = await readPid();
+    await waitFor(
+      async () => {
+        const pid = await readPid();
+        return pid !== undefined && pid !== firstPid;
+      },
+      { label: 'второй процесс после SIGKILL' }
+    );
+    secondPid = await readPid();
+    await starting;
+
+    assert.equal(runtime.state, 'running', lines.join('\n'));
+    assert.equal(runtime.diagnostics.initializeAttempts, 2);
+    assert.equal(typeof runtime.processId, 'number');
+    assert.match(lines.join('\n'), /initialize не ответил за 300 мс \(попытка 1\/2\)/);
+    await waitFor(() => !isAlive(firstPid), { label: 'первый процесс убит' });
+    assert.equal(isAlive(secondPid), true, 'второй процесс жив и управляем');
+  } finally {
+    await runtime.dispose();
+  }
+  if (secondPid !== undefined) {
+    await waitFor(() => !isAlive(secondPid), { label: 'второй процесс остановлен' });
+  }
+});
+
+test('#039 review: stop() во время повтора не спавнит процесс после остановки', async () => {
+  const pidFile = path.join(tmpRoot, `stop-retry-grandchild-${String(Date.now())}.pid`);
+  const { runtime, lines } = await harness(
+    {
+      FAKE_ACP_IGNORE_SIGTERM: '1',
+      FAKE_ACP_INIT_DELAY: '60000',
+      FAKE_ACP_GRANDCHILD_PID_FILE: pidFile
+    },
+    { initializeTimeoutMs: 150, initializeRetries: 2, shutdownGraceMs: 300 }
+  );
+  const readPid = async () => {
+    try {
+      const value = Number((await readFile(pidFile, 'utf8')).trim());
+      return Number.isFinite(value) ? value : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+  let firstPid;
+  try {
+    const starting = runtime.start();
+    await waitFor(async () => (await readPid()) !== undefined, {
+      label: 'процесс запущен'
+    });
+    firstPid = await readPid();
+    await waitFor(() => /повторяем после остановки процесса/.test(lines.join('\n')), {
+      label: 'повтор начался'
+    });
+    await runtime.stop();
+    await starting;
+
+    assert.equal(runtime.state, 'stopped');
+    assert.equal(runtime.processId, undefined);
+    await waitFor(() => !isAlive(firstPid), { label: 'первый процесс остановлен' });
+    assert.equal(await readPid(), firstPid, 'второй процесс не спавнился после stop()');
+    await sleep(300);
+    assert.equal(await readPid(), firstPid, 'спустя время нового процесса тоже нет');
+  } finally {
+    await runtime.dispose();
+  }
+});
+
+test('#039 review: таймаут AcpPeer — типизированный признак, а не regexp по тексту', async () => {
+  const { AcpPeer } = await import('../extension/src/runtime/acpPeer.ts');
+  const { PassThrough } = await import('node:stream');
+  const input = new PassThrough();
+  const output = new PassThrough();
+  const peer = new AcpPeer({
+    input,
+    output,
+    requestTimeoutMs: 20,
+    log: () => undefined,
+    onNotification: () => undefined
+  });
+  try {
+    await assert.rejects(
+      () => peer.request('initialize', {}, { timeoutMs: 20 }),
+      (error) => {
+        assert.equal(error.timeout, true);
+        assert.equal(error.method, 'initialize');
+        return true;
+      }
+    );
+  } finally {
+    peer.dispose(new Error('done'));
+  }
+});

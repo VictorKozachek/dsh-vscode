@@ -428,7 +428,7 @@ export class AcpRuntime {
       return;
     }
 
-    await this.#spawnWith(discovery.command);
+    await this.#spawnWith(discovery.command, token);
   }
 
   /** Остановка: SIGTERM → SIGKILL, отмена рестартов. */
@@ -657,7 +657,7 @@ export class AcpRuntime {
     });
   }
 
-  async #spawnWith(command: RuntimeLaunchCommand): Promise<void> {
+  async #spawnWith(command: RuntimeLaunchCommand, token: number): Promise<void> {
     this.#command = command;
     this.#setState('starting');
     this.#log(`ACP: запуск ${command.displayPath} (${command.source})`);
@@ -686,11 +686,15 @@ export class AcpRuntime {
     );
 
     for (let attempt = 1; ; attempt += 1) {
-      if (this.#stopping || this.#disposed) {
+      // start()/stop() могли прийти, пока шёл discovery или гашение процесса:
+      // токен поколения не даёт заспавнить процесс после остановки.
+      if (this.#cancelled(token)) {
         this.#setState('stopped');
         return;
       }
       this.#initializeAttempts = attempt;
+      // stderr прошлой попытки не должен смешиваться с текущей диагностикой.
+      this.#stderrLines.length = 0;
       this.#emitProgress({
         phase: 'spawn',
         message:
@@ -738,7 +742,7 @@ export class AcpRuntime {
         this.#fail(`ошибка процесса DSH: ${error.message}${context}`);
       });
       child.on('exit', (code, signal) => {
-        this.#handleExit(code, signal);
+        this.#handleExit(child, code, signal);
       });
 
       const peer = new AcpPeer({
@@ -818,6 +822,10 @@ export class AcpRuntime {
             this.#retryingInitialize = false;
           }
           this.#child = undefined;
+          if (this.#cancelled(token)) {
+            this.#setState('stopped');
+            return;
+          }
           continue;
         }
 
@@ -864,24 +872,39 @@ export class AcpRuntime {
     }
   }
 
-  /** SIGTERM → SIGKILL с ожиданием exit (перед повтором initialize). */
+  /**
+   * SIGTERM → SIGKILL с ожиданием фактического exit (перед повтором
+   * initialize). Ветка SIGKILL тоже ждёт exit: иначе цикл заспавнит второй
+   * процесс, а exit первого прилетит уже «чужому» #child (репро ревью #039).
+   */
   async #killAndWait(child: ChildProcess, graceMs: number): Promise<void> {
     if (child.exitCode !== null || child.signalCode !== null) {
       return;
     }
     await new Promise<void>((resolve) => {
       let settled = false;
+      let killTimer: NodeJS.Timeout | undefined;
       const done = (): void => {
         if (settled) {
           return;
         }
         settled = true;
-        clearTimeout(timer);
+        clearTimeout(termTimer);
+        if (killTimer !== undefined) {
+          clearTimeout(killTimer);
+        }
         resolve();
       };
-      const timer = setTimeout(() => {
+      const termTimer = setTimeout(() => {
         this.#killTree(child, 'SIGKILL');
-        done();
+        // Защитный таймер: несбиваемый процесс (D-state) не должен вешать
+        // запуск навсегда, но такой случай честно пишем в лог.
+        killTimer = setTimeout(() => {
+          this.#log(
+            `ACP: процесс ${String(child.pid ?? '?')} не завершился после SIGKILL — продолжаем без ожидания`
+          );
+          done();
+        }, graceMs);
       }, graceMs);
       child.once('exit', done);
       this.#killTree(child, 'SIGTERM');
@@ -913,6 +936,11 @@ export class AcpRuntime {
     return this.#stderrLines.slice(-limit);
   }
 
+  /** Поколение запуска устарело (start/stop/dispose) — спавнить нельзя. */
+  #cancelled(token: number): boolean {
+    return token !== this.#startToken || this.#stopping || this.#disposed;
+  }
+
   #emitProgress(progress: RuntimeProgress): void {
     try {
       this.#options.onProgress?.(progress);
@@ -921,7 +949,17 @@ export class AcpRuntime {
     }
   }
 
-  #handleExit(code: number | null, signal: NodeJS.Signals | null): void {
+  #handleExit(
+    child: ChildProcess,
+    code: number | null,
+    signal: NodeJS.Signals | null
+  ): void {
+    // Exit старого процесса (например, погашенного перед повтором) не должен
+    // сбрасывать #child/#peer текущей попытки — иначе второй процесс остаётся
+    // жив и неуправляем (репро ревью #039).
+    if (child !== this.#child) {
+      return;
+    }
     if (code === 127) {
       this.#log(
         'ACP: код 127 — dsh не смог найти node (env node). Проверьте PATH или укажите путь к node/dsh в dsh.executablePath.'
@@ -938,6 +976,10 @@ export class AcpRuntime {
     const wasStopping = this.#stopping;
     const uptime = this.#startedAt === 0 ? 0 : Date.now() - this.#startedAt;
     this.#startedAt = 0;
+    // Диагностика относится к завершившемуся запуску; новый начнёт с чистого
+    // листа (иначе stderr/попытки прошлого запуска вводят в заблуждение).
+    this.#initializeAttempts = 0;
+    this.#stderrLines.length = 0;
     this.#peer?.dispose(new AcpError(`ACP-процесс завершился (${String(code ?? signal)})`));
     this.#peer = undefined;
     this.#child = undefined;
@@ -970,16 +1012,17 @@ export class AcpRuntime {
     this.#log(
       `ACP: процесс завершился (${String(code ?? signal)}), перезапуск через ${String(delay)} мс (попытка ${String(this.#attempts)}/${String(maxAttempts)})`
     );
+    const restartToken = ++this.#startToken;
     this.#restartTimer = setTimeout(() => {
       this.#restartTimer = undefined;
-      if (this.#stopping || this.#state === 'failed') {
+      if (this.#cancelled(restartToken) || this.#state === 'failed') {
         return;
       }
       if (this.#command === undefined) {
         this.#fail('команда запуска потеряна');
         return;
       }
-      void this.#spawnWith(this.#command);
+      void this.#spawnWith(this.#command, restartToken);
     }, delay);
   }
 
@@ -1211,7 +1254,7 @@ function describeError(error: unknown): string {
 
 /** `initialize` не ответил за отведённое время (повод для повтора). */
 function isInitializeTimeout(error: unknown): boolean {
-  return error instanceof Error && /таймаут запроса initialize/i.test(error.message);
+  return error instanceof AcpError && error.timeout && error.method === 'initialize';
 }
 
 /** Миллисекунды → «N с» для прогресса/ошибок. */

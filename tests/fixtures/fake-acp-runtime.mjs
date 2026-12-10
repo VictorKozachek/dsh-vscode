@@ -13,7 +13,9 @@
  * - FAKE_ACP_INIT_SLOW_ONCE_FILE + FAKE_ACP_INIT_SLOW_MS — первый процесс
  *   (пока файла-маркера нет) отвечает на initialize медленно, следующие —
  *   быстро: проверка автоматического повтора после таймаута;
- * - FAKE_ACP_INIT_STDERR — строка в stderr на старте (попадает в ошибку #039).
+ * - FAKE_ACP_INIT_STDERR — строка в stderr на старте (попадает в ошибку #039);
+ * - FAKE_ACP_IGNORE_SIGTERM=1 — процесс игнорирует мягкую остановку (проверка
+ *   ветки SIGKILL в повторе initialize #039).
  */
 
 import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
@@ -307,5 +309,9 @@ lines.on('line', (line) => {
 });
 
 process.on('SIGTERM', () => {
+  // #039: проверка ветки SIGKILL — процесс может игнорировать мягкую остановку.
+  if (process.env.FAKE_ACP_IGNORE_SIGTERM === '1') {
+    return;
+  }
   process.exit(0);
 });
