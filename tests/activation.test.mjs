@@ -444,6 +444,7 @@ test('активация: все команды каркаса зарегист�
     'dsh.kanban.refresh',
     'dsh.newSession',
     'dsh.openChat',
+    'dsh.openRight',
     'dsh.openSettings',
     'dsh.openTaskBoard',
     'dsh.pruneWorkspaces',
