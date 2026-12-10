@@ -41,7 +41,15 @@ import {
 import { buildContextInspector } from './views/contextInspector';
 import { registerKanban, type KanbanProvider, KANBAN_OPEN_COMMAND } from './views/kanbanView';
 import { groupKanbanCards, parseKanbanCard, KANBAN_COLUMNS } from './views/kanban';
-import { detectKanbanPlugin } from './views/kanbanPlugin';
+import {
+  cloneKanbanRepository,
+  detectKanbanPlugin,
+  DEFAULT_INSTALL_TIMEOUT_MS,
+  installKanbanPlugin,
+  KANBAN_PLUGIN_NAME,
+  resolveKanbanInstallPlan,
+  verifyKanbanPackageJson
+} from './views/kanbanPlugin';
 import { runCardAction } from './kanban/actions';
 import { selectCardFile } from './kanban/lookup';
 import { dispatchNotices } from './kanban/dispatcher';
@@ -69,7 +77,12 @@ import {
 } from './workspace/remote';
 import { resolveWorkspace, type ResolvedWorkspace } from './workspace/resolver';
 import { discoverRuntime } from './runtime/discovery';
-import { AcpRuntime, type RuntimeState } from './runtime/acpRuntime';
+import {
+  AcpRuntime,
+  buildSpawnPlan,
+  isEnvNodeScript,
+  type RuntimeState
+} from './runtime/acpRuntime';
 import { deliverToSession } from './kanban/delivery';
 
 /**
@@ -123,6 +136,10 @@ let chatViewProvider: ChatViewProvider | undefined;
 const sessionStore = new SessionStore();
 let chatEditor: ChatEditorController | undefined;
 let kanbanProvider: KanbanProvider | undefined;
+/** Куда клонировать плагин (#042): globalStorageUri/plugins. */
+let kanbanPluginsDirectory: string | undefined;
+/** Баннер плагина скрыт пользователем навсегда (workspaceState, #042). */
+let kanbanBannerHidden = false;
 
 /**
  * DSH-рантайм воркспейса (#021). Создаётся при активации (без спавна) и
@@ -183,6 +200,12 @@ const SESSION_COMMANDS = new Set<string>([
 export function activate(context: vscode.ExtensionContext): void {
   outputChannel = vscode.window.createOutputChannel('DSH');
   const log = outputChannel;
+  const storageRoot =
+    context.globalStorageUri?.fsPath ??
+    path.join(process.env['HOME'] ?? process.env['USERPROFILE'] ?? '', '.dsh-vscode');
+  kanbanPluginsDirectory = path.join(storageRoot, 'plugins');
+  kanbanBannerHidden =
+    context.workspaceState?.get<boolean>('dsh.kanban.pluginBannerHidden') === true;
   context.subscriptions.push(log);
   log.appendLine(
     `DSH for VS Code активирован: protocol ${PROTOCOL_VERSION}, workspace ${workspaceName()}`
@@ -328,6 +351,57 @@ export function activate(context: vscode.ExtensionContext): void {
     }
   });
 
+  const boardPorts = {
+    refresh: async () => {
+      await kanbanProvider?.refresh();
+      await postKanbanBoard();
+    },
+    install: async () => {
+      await installKanbanPluginFromBoard();
+    },
+    hidePlugin: async () => {
+      kanbanBannerHidden = true;
+      await context.workspaceState?.update('dsh.kanban.pluginBannerHidden', true);
+      await postKanbanBoard();
+    },
+    openCard: async (filePath: string) => {
+      await vscode.commands.executeCommand(KANBAN_OPEN_COMMAND, filePath);
+    },
+    create: async () => {
+      await vscode.window.showInformationMessage(
+        'Создайте доску: bin/task-new.sh "<название>" в корне git-репозитория.'
+      );
+    },
+    close: () => {
+      boardVisible = false;
+    },
+    action: async (id: string, action: 'promote' | 'backlog' | 'merge') => {
+      await runKanbanAction(id, action);
+    },
+    newTask: async () => {
+      const title = await vscode.window.showInputBox({
+        prompt: 'Название новой задачи',
+        placeHolder: 'Например: Панель сессий'
+      });
+      if (title !== undefined && title.trim() !== '') {
+        await runKanbanAction(undefined, 'newTask', title.trim());
+      }
+    },
+    openBranch: async (id: string, branch: string) => {
+      // git.openBranch в VS Code 1.147 нет — честно показываем имя ветки.
+      await vscode.window.showInformationMessage(
+        `#${id}: ветка ${branch === '' ? 'не создана' : branch}`
+      );
+    },
+    openDiff: async (filePath: string) => {
+      try {
+        await vscode.commands.executeCommand('git.openChange', vscode.Uri.file(filePath));
+      } catch {
+        await vscode.commands.executeCommand(KANBAN_OPEN_COMMAND, filePath);
+      }
+    }
+  };
+
   const chatView = new ChatViewProvider({
     extensionUri: context.extensionUri,
     state: () => currentPanelState(),
@@ -350,57 +424,7 @@ export function activate(context: vscode.ExtensionContext): void {
       void context.globalState?.update(chatTabKey(), tab);
       chatEditor?.setActiveTab(tab);
     },
-    board: {
-      refresh: async () => {
-        await kanbanProvider?.refresh();
-        await postKanbanBoard();
-      },
-      install: async () => {
-        const data = lastBoardData ?? (await buildKanbanBoardData());
-        await vscode.window.showInformationMessage(
-          `Установите плагин: ${data.plugin.installCommand}`
-        );
-      },
-      openCard: async (filePath: string) => {
-        await vscode.commands.executeCommand(KANBAN_OPEN_COMMAND, filePath);
-      },
-      create: async () => {
-        await vscode.window.showInformationMessage(
-          'Создайте доску: bin/task-new.sh "<название>" в корне git-репозитория.'
-        );
-      },
-      close: () => {
-        boardVisible = false;
-      },
-      action: async (id, action) => {
-        await runKanbanAction(id, action);
-      },
-      newTask: async () => {
-        const title = await vscode.window.showInputBox({
-          prompt: 'Название новой задачи',
-          placeHolder: 'Например: Панель сессий'
-        });
-        if (title !== undefined && title.trim() !== '') {
-          await runKanbanAction(undefined, 'newTask', title.trim());
-        }
-      },
-      openBranch: async (id, branch) => {
-        // git.openBranch в VS Code 1.147 нет — честно показываем имя ветки.
-        await vscode.window.showInformationMessage(
-          `#${id}: ветка ${branch === '' ? 'не создана' : branch}`
-        );
-      },
-      openDiff: async (filePath) => {
-        try {
-          await vscode.commands.executeCommand(
-            'git.openChange',
-            vscode.Uri.file(filePath)
-          );
-        } catch {
-          await vscode.commands.executeCommand(KANBAN_OPEN_COMMAND, filePath);
-        }
-      }
-    },
+    board: boardPorts,
     settings: {
       apply: async (values) => {
         const result = await applySettings(values);
@@ -435,6 +459,7 @@ export function activate(context: vscode.ExtensionContext): void {
       await postKanbanBoard();
     },
     isBoardAvailable: () => hasKanbanBoard(),
+    board: boardPorts,
     log: (line) => log.appendLine(line),
     echo: (text, locale) =>
       locale === 'ru' ? `Эхо: ${text}` : `Echo: ${text}`
@@ -1075,10 +1100,23 @@ async function buildKanbanBoardData(): Promise<BoardDataDto> {
     const match = grouped.find((column) => column.status === status);
     return { status, label: match?.label ?? status, cards: match?.cards ?? [] };
   });
-  const profile = vscode.workspace.getConfiguration('dsh').get<string>('profile') ?? 'acp';
+  const configuration = vscode.workspace.getConfiguration('dsh');
+  const profile = configuration.get<string>('profile') ?? 'acp';
+  const homeDirectory = process.env['HOME'] ?? process.env['USERPROFILE'] ?? '';
+  const pluginPath = configuration.get<string>('kanban.pluginPath') ?? '';
+  const pluginPackage = configuration.get<string>('kanban.pluginPackage') ?? '';
+  const plan = resolveKanbanInstallPlan({
+    profile,
+    homeDirectory,
+    pluginPath,
+    pluginPackage,
+    pluginsDirectory: kanbanPluginsDirectoryPath()
+  });
+  const installTarget = plan.kind === 'ready' ? plan.plan.target : '<путь к dsh-kanban>';
   const plugin = await detectKanbanPlugin({
-    homeDirectory: process.env['HOME'] ?? process.env['USERPROFILE'] ?? '',
-    profile
+    homeDirectory,
+    profile,
+    installTarget
   });
   return {
     columns: columns.map((column) => ({
@@ -1095,9 +1133,243 @@ async function buildKanbanBoardData(): Promise<BoardDataDto> {
         path: card.path
       }))
     })),
-    plugin,
+    plugin: {
+      ...plugin,
+      bannerHidden: kanbanBannerHidden,
+      ...(plan.kind === 'ready' ? { source: plan.plan.label } : {})
+    },
     empty: columns.every((column) => column.cards.length === 0)
   };
+}
+
+/** Каталог для GitHub-клонов плагина (#042). */
+function kanbanPluginsDirectoryPath(): string {
+  return (
+    kanbanPluginsDirectory ??
+    path.join(
+      process.env['HOME'] ?? process.env['USERPROFILE'] ?? '',
+      '.dsh-vscode',
+      'plugins'
+    )
+  );
+}
+
+/** Вывод установки построчно в `Output → DSH`. */
+function appendKanbanInstallOutput(chunk: string): void {
+  for (const line of chunk.split(/\r?\n/)) {
+    if (line.trim() !== '') {
+      outputChannel?.appendLine(`kanban: ${line}`);
+    }
+  }
+}
+
+/** `git remote get-url origin` для проверки владельца локального плагина. */
+async function gitRemoteOf(directory: string): Promise<string | undefined> {
+  try {
+    const { stdout } = await promisify(execFile)(
+      'git',
+      ['-C', directory, 'remote', 'get-url', 'origin'],
+      { timeout: 5000 }
+    );
+    const remote = stdout.trim();
+    return remote === '' ? undefined : remote;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Проверка package.json локального плагина перед установкой (#042). */
+async function verifyLocalKanbanPlugin(packageDir: string): Promise<string | undefined> {
+  try {
+    const raw = await readFile(path.join(packageDir, 'package.json'), 'utf8');
+    const gitRemote = await gitRemoteOf(packageDir);
+    const verification = verifyKanbanPackageJson(raw, {
+      ...(gitRemote === undefined ? {} : { gitRemote })
+    });
+    if (!verification.ok) {
+      return verification.reason ?? 'package.json не прошёл проверку';
+    }
+    if (verification.reason !== undefined) {
+      outputChannel?.appendLine(`kanban: ${verification.reason}`);
+    }
+    return undefined;
+  } catch (error) {
+    return `не найден package.json в ${packageDir}: ${error instanceof Error ? error.message : String(error)}`;
+  }
+}
+
+/** Диалог ошибки установки: текст ошибки + «Копировать команду»/«Открыть лог». */
+async function showKanbanInstallError(
+  message: string,
+  command?: string | undefined
+): Promise<void> {
+  outputChannel?.appendLine(`kanban: ${message}`);
+  const actions = command === undefined ? ['Открыть лог'] : ['Копировать команду', 'Открыть лог'];
+  const choice = await vscode.window.showErrorMessage(
+    `DSH Kanban: ${message}`,
+    ...actions
+  );
+  if (choice === 'Копировать команду' && command !== undefined) {
+    try {
+      await vscode.env.clipboard.writeText(command);
+    } catch (error) {
+      outputChannel?.appendLine(
+        `kanban: не удалось скопировать команду: ${error instanceof Error ? error.message : String(error)}`
+      );
+    }
+  } else if (choice === 'Открыть лог') {
+    outputChannel?.show(true);
+  }
+}
+
+/**
+ * «Установить» в баннере (#042): реальная установка `dsh plugin add`.
+ * Источник — локальный путь (dsh.kanban.pluginPath), опубликованный пакет
+ * (dsh.kanban.pluginPackage) или клон нашего GitHub в globalStorage.
+ */
+async function installKanbanPluginFromBoard(): Promise<void> {
+  const configuration = vscode.workspace.getConfiguration('dsh');
+  const profile = configuration.get<string>('profile') ?? 'acp';
+  const homeDirectory = process.env['HOME'] ?? process.env['USERPROFILE'] ?? '';
+  const planResult = resolveKanbanInstallPlan({
+    profile,
+    homeDirectory,
+    pluginPath: configuration.get<string>('kanban.pluginPath') ?? '',
+    pluginPackage: configuration.get<string>('kanban.pluginPackage') ?? '',
+    pluginsDirectory: kanbanPluginsDirectoryPath()
+  });
+  if (planResult.kind === 'error') {
+    await showKanbanInstallError(planResult.message, planResult.command);
+    return;
+  }
+  const plan = planResult.plan;
+  if (plan.needsClone === true && plan.packageDir !== undefined) {
+    const choice = await vscode.window.showInformationMessage(
+      `Плагин ${KANBAN_PLUGIN_NAME} ещё не опубликован в npm: пакет с таким именем — чужой. ` +
+        'Склонировать наш GitHub-репозиторий и установить его?',
+      { modal: true },
+      'Склонировать и установить',
+      'Указать путь',
+      'Отмена'
+    );
+    if (choice === 'Указать путь') {
+      await vscode.commands.executeCommand(
+        'workbench.action.openSettings',
+        'dsh.kanban.pluginPath'
+      );
+      return;
+    }
+    if (choice !== 'Склонировать и установить') {
+      return;
+    }
+    const cloneRoot = path.dirname(plan.packageDir);
+    const cloned = await vscode.window.withProgress(
+      {
+        location: vscode.ProgressLocation.Notification,
+        title: `Клонирование ${KANBAN_PLUGIN_NAME}`,
+        cancellable: false
+      },
+      async (progress) => {
+        progress.report({ message: 'git clone с GitHub…' });
+        return await cloneKanbanRepository({
+          cloneRoot,
+          env: process.env,
+          timeoutMs: DEFAULT_INSTALL_TIMEOUT_MS,
+          onOutput: appendKanbanInstallOutput
+        });
+      }
+    );
+    if (!cloned.ok) {
+      await showKanbanInstallError(
+        `не удалось склонировать ${KANBAN_PLUGIN_NAME}: ${cloned.error ?? 'см. Output → DSH'}`
+      );
+      return;
+    }
+    appendKanbanInstallOutput(`${cloned.output}\n`);
+  }
+
+  if (plan.packageDir !== undefined) {
+    const problem = await verifyLocalKanbanPlugin(plan.packageDir);
+    if (problem !== undefined) {
+      await showKanbanInstallError(problem, plan.command);
+      return;
+    }
+  }
+
+  const discovery = await discoverRuntime({
+    ...(configuration.get<string>('executablePath') === undefined
+      ? {}
+      : { executablePath: configuration.get<string>('executablePath') }),
+    profile,
+    homeDirectory,
+    allowNpxFallback: true
+  });
+  if (discovery.status === 'missing' || discovery.command === undefined) {
+    await showKanbanInstallError(discovery.instructions, plan.command);
+    return;
+  }
+  // Запуск из extension host: та же логика, что у ACP-рантайма — Electron
+  // может запускать env-node скрипт как Node с ELECTRON_RUN_AS_NODE=1.
+  const command = discovery.command.command;
+  const isScript = command === 'npx' ? false : /\.[cm]?js$/i.test(command);
+  const envNode = isScript ? false : await isEnvNodeScript(command);
+  const spawnPlan = buildSpawnPlan({
+    command,
+    args: [],
+    baseEnv: process.env,
+    execPath: process.execPath,
+    electron: process.versions['electron'] !== undefined,
+    isScript,
+    envNode
+  });
+  const executable = spawnPlan.executable;
+  const prefixArgs = [
+    ...spawnPlan.args,
+    ...(discovery.command.source === 'npx' ? ['--yes', '@deepseek-ai/dsh'] : [])
+  ];
+  const workspaceRoot = vscode.workspace.workspaceFolders?.[0]?.uri?.fsPath ?? process.cwd();
+  const result = await vscode.window.withProgress(
+    {
+      location: vscode.ProgressLocation.Notification,
+      title: `Установка ${KANBAN_PLUGIN_NAME}`,
+      cancellable: false
+    },
+    async (progress) => {
+      progress.report({ message: `${plan.label}: ${plan.target}` });
+      outputChannel?.appendLine(
+        `kanban: установка (${plan.label}): ${plan.target}; профиль ${profile}`
+      );
+      return await installKanbanPlugin({
+        profile,
+        target: plan.target,
+        executable,
+        prefixArgs,
+        env: spawnPlan.env,
+        timeoutMs: DEFAULT_INSTALL_TIMEOUT_MS,
+        cwd: workspaceRoot,
+        onOutput: appendKanbanInstallOutput
+      });
+    }
+  );
+
+  if (!result.ok) {
+    const reason = result.timedOut
+      ? `установка прервана по таймауту ${String(DEFAULT_INSTALL_TIMEOUT_MS / 1000)} с`
+      : `не удалось установить ${KANBAN_PLUGIN_NAME}: ${result.error ?? 'см. Output → DSH'}`;
+    await showKanbanInstallError(reason, plan.command);
+    return;
+  }
+
+  outputChannel?.appendLine(`kanban: плагин установлен (${plan.label})`);
+  await postKanbanBoard();
+  const answer = await vscode.window.showInformationMessage(
+    `Плагин ${KANBAN_PLUGIN_NAME} установлен в профиль ${profile}. ` +
+      'Перезагрузите окно, чтобы рантайм подхватил бандл.',
+    'Перезагрузить окно'
+  );
+  if (answer === 'Перезагрузить окно') {
+    await vscode.commands.executeCommand('workbench.action.reloadWindow');
+  }
 }
 
 async function postKanbanBoard(): Promise<void> {

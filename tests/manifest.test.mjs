@@ -81,6 +81,9 @@ const expectedSettings = {
   'dsh.primaryWorkspace': { type: 'string', default: '' },
   'dsh.models': { type: 'array', default: [] },
   'dsh.kanban.enabled': { type: 'boolean', default: true },
+  // Не из §9: источник установки плагина Kanban (#042).
+  'dsh.kanban.pluginPath': { type: 'string', default: '' },
+  'dsh.kanban.pluginPackage': { type: 'string', default: '' },
   // Не из §9: поведение большого чата (#032).
   'dsh.chat.editorOpen': {
     type: 'string',

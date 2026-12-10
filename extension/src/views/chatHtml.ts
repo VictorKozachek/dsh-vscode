@@ -114,6 +114,10 @@ export interface BoardPluginDto {
   readonly profile: string;
   readonly installCommand: string;
   readonly reason?: string | undefined;
+  /** Пользователь скрыл баннер плагина навсегда (workspaceState, #042). */
+  readonly bannerHidden?: boolean | undefined;
+  /** Источник установки для UI: локальный путь / GitHub / npm-пакет (#042). */
+  readonly source?: string | undefined;
 }
 export interface BoardDataDto {
   readonly columns: readonly BoardColumnDto[];
@@ -136,6 +140,7 @@ export type WebviewMessage =
   | { readonly kind: 'settingsApply'; readonly values: Readonly<Record<string, unknown>> }
   | { readonly kind: 'boardRefresh' }
   | { readonly kind: 'boardInstall' }
+  | { readonly kind: 'boardHidePlugin' }
   | { readonly kind: 'boardOpenCard'; readonly path: string }
   | { readonly kind: 'boardCreate' }
   | { readonly kind: 'boardClose' }
@@ -161,6 +166,7 @@ export const WEBVIEW_MESSAGE_TYPES = [
   'settingsApply',
   'boardRefresh',
   'boardInstall',
+  'boardHidePlugin',
   'boardOpenCard',
   'boardCreate',
   'boardClose',
@@ -314,6 +320,9 @@ export function parseWebviewMessage(raw: unknown): WebviewMessage | null {
   }
   if (type === 'boardInstall') {
     return { kind: 'boardInstall' };
+  }
+  if (type === 'boardHidePlugin') {
+    return { kind: 'boardHidePlugin' };
   }
   if (type === 'boardOpenCard') {
     const filePath = typeof record['path'] === 'string' ? record['path'] : '';
@@ -572,6 +581,7 @@ export class ChatSession {
       message.kind === 'settingsApply' ||
       message.kind === 'boardRefresh' ||
       message.kind === 'boardInstall' ||
+      message.kind === 'boardHidePlugin' ||
       message.kind === 'boardOpenCard' ||
       message.kind === 'boardCreate' ||
       message.kind === 'boardClose' ||

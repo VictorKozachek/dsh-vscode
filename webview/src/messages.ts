@@ -78,6 +78,7 @@ export const WEBVIEW_MESSAGE_TYPES = [
   'panelTab',
   'boardRefresh',
   'boardInstall',
+  'boardHidePlugin',
   'boardOpenCard',
   'boardCreate',
   'boardClose',
@@ -170,6 +171,10 @@ export interface BoardPluginDto {
   readonly profile: string;
   readonly installCommand: string;
   readonly reason?: string;
+  /** Баннер скрыт пользователем навсегда (workspaceState, #042). */
+  readonly bannerHidden?: boolean;
+  /** Источник установки: локальный путь / GitHub / npm-пакет (#042). */
+  readonly source?: string;
 }
 export interface BoardDataDto {
   readonly columns: readonly BoardColumnDto[];
@@ -194,6 +199,7 @@ export type WebviewToExtension =
   | { readonly type: 'panelTab'; readonly tab: 'chat' | 'board' }
   | { readonly type: 'boardRefresh' }
   | { readonly type: 'boardInstall' }
+  | { readonly type: 'boardHidePlugin' }
   | { readonly type: 'boardOpenCard'; readonly path: string }
   | { readonly type: 'boardCreate' }
   | { readonly type: 'boardClose' }

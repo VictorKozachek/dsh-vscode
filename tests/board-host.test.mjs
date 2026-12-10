@@ -12,7 +12,13 @@ test('App монтирует Board и обрабатывает boardOpen/дей�
   assert.match(source, /case 'boardOpen'/);
   assert.match(source, /setBoardData\(message\.data/);
   assert.match(source, /<Board/);
-  for (const kind of ['boardRefresh', 'boardInstall', 'boardCreate', 'boardOpenCard']) {
+  for (const kind of [
+    'boardRefresh',
+    'boardInstall',
+    'boardHidePlugin',
+    'boardCreate',
+    'boardOpenCard'
+  ]) {
     assert.match(source, new RegExp(`type: '${kind}'`), `действие ${kind}`);
   }
   assert.match(source, /onOpenCard=/, 'клик по карточке');
@@ -26,6 +32,7 @@ test('Board показывает статус плагина, установку
   );
   assert.match(source, /плагин DSH активен/);
   assert.match(source, /плагин не установлен/);
+  assert.match(source, /источник: \$\{data\.plugin\.source\}/, 'источник установки в UI');
   assert.match(source, /onInstall/);
   assert.match(source, /Работать со встроенной доской/);
   assert.match(source, /onCreateBoard/);
@@ -37,6 +44,8 @@ test('баннер плагина живёт в App (до перезагрузк
   assert.match(app, /boardPluginHidden/);
   assert.match(app, /pluginBannerHidden=\{boardPluginHidden\}/);
   assert.match(app, /onHidePlugin=/, 'скрытие поднято в App');
+  assert.match(app, /bannerHidden === true/, 'скрытие восстанавливается из host #042');
+  assert.match(app, /type: 'boardHidePlugin'/, 'скрытие сообщает host #042');
   assert.match(app, /type: 'boardClose'/, 'закрытие сообщает host');
 
   const extension = await readFile(new URL('../extension/src/extension.ts', import.meta.url), 'utf8');
@@ -68,6 +77,8 @@ test('Board: действия задач и новая задача отправ
   assert.match(extension, /promptSession/, 'наряды через ACP');
   assert.match(extension, /\.watcher-state\.json/, 'совместимое состояние');
   assert.match(extension, /if \(plugin\.installed\)/, 'при плагине дублей нет');
+  assert.match(extension, /dsh\.kanban\.pluginBannerHidden/, 'скрытие баннера в workspaceState');
+  assert.match(extension, /installKanbanPluginFromBoard/, 'реальная установка #042');
 });
 
 test('большая панель: постоянный tab-bar Chat/Board и кнопка в шапке', async () => {
