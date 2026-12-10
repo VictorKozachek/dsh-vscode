@@ -7,10 +7,14 @@
 `session.v4.jsonl.zstd` — второй писатель испортит лог. Нужна живая
 синхронизация сообщений без перезапуска и потери данных.
 
-Публичного локального HTTP/WS API приложения DSH с документированным токеном в
-проекте нет; `~/.dsh/dsh-runtimes/*/runtime.json` содержит только версии
-payload, не endpoint. Реализовывать вариант «подключиться к приложению» сейчас
-нельзя без недокументированного API.
+Локальный сервер у приложения **есть**: процесс `DeepSeek` слушает
+`127.0.0.1:49154` (GUI-порт); проверяли `curl` — `/` и `/api` отвечают
+`401 Unauthorized` («dsh web authentication required; reopen the URL printed by
+dsh web»), токен выдаётся только при открытии URL из `dsh web` и нигде в
+`~/.dsh`/`runtime.json` не сохраняется. То есть сервер существует, но
+документированного контракта и способа получить токен для расширения нет.
+`~/.dsh/dsh-runtimes/*/runtime.json` содержит только версии payload, не
+endpoint. Полагаться на недокументированный API сейчас нельзя.
 
 ## Решение
 
@@ -19,9 +23,11 @@ payload, не endpoint. Реализовывать вариант «подклю
 
 1. **Чтение (app → VS Code).** `extension/src/sync/liveLog.ts` инкрементально
    читает дописанные zstd-кадры v4-лога и отдаёт `user/message` /
-   `assistant/message`. Открытые read-only транскрипты в VS Code обновляются по
-   watcher хранилища (`refreshOpenSessionHistory` в `sessionsView`), задержка
-   debounce 300 мс — укладывается в ~1 с.
+   `assistant/message`. По watcher хранилища (debounce 300 мс) сообщения
+   дописываются в открытый read-only транскрипт (`updateSessionHistory`) и в
+   панель чата активной сессии (`ChatController.appendExternalMessage`) —
+   укладывается в ~1 с. Baseline при открытии не считается новым; неполный
+   кадр дочитывается следующим poll.
 2. **Запись.** Пока `session.lock` держит приложение, VS Code не делает
    `session/resume` и не пишет: доступна только read-only история. Это уже
    реализовано `SessionsController.select`; `writeDecision(locked)` фиксирует
@@ -36,8 +42,8 @@ payload, не endpoint. Реализовывать вариант «подклю
    «Открыть в приложении» доступно из панели Sessions.
 
 Вариант 1 (подключение к API приложения) остаётся предпочтительным на будущее:
-когда появится документированный endpoint/токен, `liveLog` заменяется на
-адаптер подписки, а запись маршрутизируется через владельца. Контракт
+сервер уже есть, нужен документированный endpoint/токен; тогда `liveLog`
+заменяется на адаптер подписки, а запись маршрутизируется через владельца. Контракт
 `LiveMessage`/`writeDecision` для этого уже отделён от реализации.
 
 ## Последствия
@@ -52,7 +58,9 @@ payload, не endpoint. Реализовывать вариант «подклю
 ## Тесты
 
 `tests/live-sync.test.mjs`: baseline не отдаёт историю; дописанные кадры
-отдаются один раз; неполный кадр дочитывается; `writeDecision(true)` запрещает
-запись с сообщением. `tests/sessions-controller.test.mjs` — locked-сессия не
+отдаются один раз; неполный кадр дочитывается; `SessionStore.sessionFile` +
+tail настоящего хранилища; `writeDecision(true)` запрещает запись с сообщением.
+`tests/chat-events.test.mjs` — `appendExternalMessage` только для активной
+сессии. `tests/sessions-controller.test.mjs` — locked-сессия не
 делает resume. `tests/session-store.test.mjs` — watcher/debounce и чтение
 хранилища.

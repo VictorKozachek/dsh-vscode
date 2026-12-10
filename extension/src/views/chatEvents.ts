@@ -385,6 +385,26 @@ export class ChatController {
    * Отправляет сообщение пользователя и запускает ход (`turn.start`).
    * Сообщение сразу уходит в WebView, чтобы лента не «моргала».
    */
+  /** Показать сообщение, пришедшее из другого клиента (live sync #034). */
+  appendExternalMessage(sessionId: string, role: 'user' | 'assistant', text: string): boolean {
+    if (
+      text.trim() === '' ||
+      (this.#getSessionId() ?? '').replace(/^session-/, '') !== sessionId.replace(/^session-/, '')
+    ) {
+      return false;
+    }
+    this.#messageCounter += 1;
+    this.#post({
+      type: 'message',
+      message: {
+        id: `external-${String(this.#messageCounter)}`,
+        role,
+        text
+      }
+    });
+    return true;
+  }
+
   async send(text: string): Promise<void> {
     return this.#runTurn(text, true);
   }

@@ -8,6 +8,7 @@ import { zstdCompressSync } from 'node:zlib';
 
 register('./helpers/ts-loader.mjs', import.meta.url);
 const { LiveSessionLog, writeDecision } = await import('../extension/src/sync/liveLog.ts');
+const { SessionStore, encodeWorkspacePath } = await import('../extension/src/sessions/store.ts');
 
 function frame(line) {
   return zstdCompressSync(Buffer.from(`${JSON.stringify(line)}\n`));
@@ -78,4 +79,35 @@ test('#034: занятая сессия — запись запрещена с �
   assert.match(locked.message ?? '', /занята приложением DSH/);
   assert.match(locked.message ?? '', /read-only/);
   assert.deepEqual(writeDecision(false), { canWrite: true, message: null });
+});
+
+
+test('#034: SessionStore.sessionFile + LiveSessionLog — tail из настоящего хранилища', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'dsh-live-store-'));
+  const workspace = path.join(root, 'ws');
+  const sessionDir = path.join(root, encodeWorkspacePath(workspace), 'session-777');
+  try {
+    await import('node:fs/promises').then((fs) => fs.mkdir(sessionDir, { recursive: true }));
+    const file = path.join(sessionDir, 'session.v4.jsonl.zstd');
+    await writeFile(
+      file,
+      Buffer.concat([
+        frame({ type: 'session', id: 'session-777', cwd: workspace }),
+        user('начало')
+      ])
+    );
+    const store = new SessionStore({ root });
+    assert.equal(await store.sessionFile(workspace, '777'), file);
+    const mirror = new LiveSessionLog({
+      filePath: file,
+      sessionId: '777',
+      readFile: (filePath) => readFile(filePath),
+      stat: async (filePath) => ({ size: (await readFile(filePath)).length })
+    });
+    await mirror.start();
+    await writeFile(file, Buffer.concat([await readFile(file), user('из DSH')]), { flag: 'w' });
+    assert.deepEqual((await mirror.poll()).map((message) => message.text), ['из DSH']);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });

@@ -8,10 +8,10 @@ import {
   notifySessionsManagerChanged,
   notifyStoredSessionsChanged,
   openSessionHistory,
-  refreshOpenSessionHistory,
   registerSessionsView,
-  setSessionHistoryRefresher
+  updateSessionHistory
 } from './views/sessionsView';
+import { LiveSessionLog } from './sync/liveLog';
 import { SessionStore } from './sessions/store';
 import type { ChatPanelStateDto } from './views/chatHtml';
 import {
@@ -123,6 +123,7 @@ let activeRuntime: DshWorkspaceRuntime | undefined;
 let contextInspector: ContextInspectorProvider | undefined;
 let chatViewProvider: ChatViewProvider | undefined;
 const sessionStore = new SessionStore();
+const liveMirrors = new Map<string, { log: LiveSessionLog; text: string }>();
 let chatEditor: ChatEditorController | undefined;
 let kanbanProvider: KanbanProvider | undefined;
 
@@ -496,6 +497,7 @@ export function activate(context: vscode.ExtensionContext): void {
     // Статус/версии #021 — от активного lifecycle-рантайма; старый не
     // закрываем — его держит grace period lifecycle.
     dshRuntime = runtime.acpRuntime;
+  void startLiveMirrorForActiveSession();
     activeRuntime = runtime;
     contextInspector?.setPack((runtime.contextPack ?? null) as ContextPack | null);
     updateStatusBarRuntime(runtime.acpRuntime.state);
@@ -592,6 +594,7 @@ export function activate(context: vscode.ExtensionContext): void {
           .map((message) => `${message.role === 'user' ? 'Пользователь' : 'Ассистент'}: ${message.text}`)
           .join('\n\n');
         await openSessionHistory(sessionId, text);
+        await startLiveMirror(sessionId, text);
       },
       onSessionSelected: async () => {
         const mode = vscode.workspace
@@ -604,25 +607,13 @@ export function activate(context: vscode.ExtensionContext): void {
     })
   );
 
-  setSessionHistoryRefresher(async (sessionId) => {
-    const workspacePath = vscode.workspace.workspaceFolders?.[0]?.uri?.fsPath;
-    if (workspacePath === undefined) {
-      return null;
-    }
-    const transcript = await sessionStore.transcript(workspacePath, sessionId);
-    if (transcript === null) {
-      return null;
-    }
-    return transcript.messages
-      .map((message) => `${message.role === 'user' ? 'Пользователь' : 'Ассистент'}: ${message.text}`)
-      .join('\n\n');
-  });
+
 
   void refreshWorkspaceIdentity();
   const stopSessionStoreWatch = sessionStore.watch(
     () => {
       notifyStoredSessionsChanged();
-      void refreshOpenSessionHistory();
+      void pollLiveMirrors();
     },
     300,
     vscode.workspace.workspaceFolders?.[0]?.uri?.fsPath
@@ -649,6 +640,7 @@ export function activate(context: vscode.ExtensionContext): void {
 export async function deactivate(): Promise<void> {
   // Рантаймы закрывает lifecycle.disposeAsync (teardownAll).
   dshRuntime = undefined;
+  liveMirrors.clear();
   await workspaceLifecycle?.disposeAsync();
   workspaceLifecycle = undefined;
   statusBarItem?.dispose();
@@ -1138,6 +1130,60 @@ async function hasKanbanBoard(): Promise<boolean> {
       }
     }
   });
+}
+
+/** Следить за логом активной сессии, даже если транскрипт не открыт. */
+async function startLiveMirrorForActiveSession(): Promise<void> {
+  const sessionId = sessionManager?.state.sessionId;
+  if (sessionId === null || sessionId === undefined) {
+    return;
+  }
+  const normalized = sessionId.replace(/^session-/, '');
+  if (liveMirrors.has(normalized)) {
+    return;
+  }
+  await startLiveMirror(normalized, '');
+}
+
+/** Начать live-tail лога открытого read-only транскрипта (#034). */
+async function startLiveMirror(sessionId: string, text: string): Promise<void> {
+  const workspacePath = vscode.workspace.workspaceFolders?.[0]?.uri?.fsPath;
+  if (workspacePath === undefined) {
+    return;
+  }
+  const filePath = await sessionStore.sessionFile(workspacePath, sessionId);
+  if (filePath === null) {
+    return;
+  }
+  const log = new LiveSessionLog({
+    filePath,
+    sessionId,
+    readFile: (pathToRead) => readFile(pathToRead),
+    stat: async (pathToStat) => ({ size: (await stat(pathToStat)).size })
+  });
+  await log.start();
+  liveMirrors.set(sessionId.replace(/^session-/, ''), { log, text });
+}
+
+/** Дописать новые сообщения приложения в открытые транскрипты. */
+async function pollLiveMirrors(): Promise<void> {
+  for (const [sessionId, mirror] of liveMirrors) {
+    const messages = await mirror.log.poll().catch(() => []);
+    if (messages.length === 0) {
+      continue;
+    }
+    for (const message of messages) {
+      activeRuntime?.chat.appendExternalMessage(sessionId, message.role, message.text);
+    }
+    const appended = messages
+      .map(
+        (message) =>
+          `${message.role === 'user' ? 'Пользователь' : 'Ассистент'}: ${message.text}`
+      )
+      .join('\n\n');
+    mirror.text = mirror.text === '' ? appended : `${mirror.text}\n\n${appended}`;
+    updateSessionHistory(sessionId, mirror.text);
+  }
 }
 
 async function runCommand(command: CommandId): Promise<void> {
