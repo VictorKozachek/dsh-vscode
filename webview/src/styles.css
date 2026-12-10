@@ -743,6 +743,9 @@ body {
   color: var(--vscode-input-foreground);
   background: var(--vscode-input-background);
 }
+.dsh-sessions__search::placeholder {
+  color: var(--vscode-input-placeholderForeground, var(--vscode-descriptionForeground));
+}
 .dsh-sessions__list {
   display: flex;
   flex-direction: column;

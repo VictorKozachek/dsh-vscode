@@ -172,6 +172,11 @@ test('#026: стили панели используют токены VS Code д
   const start = css.indexOf('/* --- Sessions list (#026)');
   assert.ok(start >= 0, 'блок стилей панели найден');
   const block = css.slice(start, css.indexOf('/* --- Kanban board', start));
+  assert.match(
+    block,
+    /\.dsh-sessions__search::placeholder\s*\{[^}]*var\(--vscode-input-placeholderForeground/,
+    'плейсхолдер поиска берёт токен темы (контраст в dark)'
+  );
   for (const token of [
     'var(--vscode-foreground)',
     'var(--vscode-descriptionForeground)',
