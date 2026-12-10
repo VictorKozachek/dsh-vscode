@@ -1,25 +1,35 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import os from 'node:os';
 import { createRequire, register } from 'node:module';
 import path from 'node:path';
 import test, { after } from 'node:test';
 import { pathToFileURL } from 'node:url';
 
 register('./helpers/ts-loader.mjs', import.meta.url);
-const { formatRelativeTime, isActivationKey, nextRowIndex, RELATIVE_TIME_REFRESH_MS } =
-  await import('../webview/src/sessions/sessionsModel.ts');
+const {
+  formatRelativeTime,
+  isActivationKey,
+  isOwnRowEventTarget,
+  nextRowIndex,
+  RELATIVE_TIME_REFRESH_MS,
+  SESSION_ACTION_LABELS
+} = await import('../webview/src/sessions/sessionsModel.ts');
 
 const ROOT = process.cwd();
 const extensionRequire = createRequire(path.join(ROOT, 'extension', 'package.json'));
 const webviewRequire = createRequire(path.join(ROOT, 'webview', 'package.json'));
-await mkdir(path.join(ROOT, 'webview', 'src'), { recursive: true });
-const tmpRoot = await mkdtemp(path.join(ROOT, 'webview', 'src', '.sessions-render-'));
+const tmpRoot = await mkdtemp(path.join(os.tmpdir(), 'dsh-sessions-render-'));
 after(() => rm(tmpRoot, { recursive: true, force: true }));
 
 /** Собирает TSX-панель esbuild'ом и рендерит её через react-dom/server. */
 async function renderPanel(props) {
   const outfile = path.join(tmpRoot, 'SessionsPanel.mjs');
   if (!(await readFile(outfile, 'utf8').catch(() => null))) {
+    // Временный каталог в os.tmpdir(); node_modules-симлинк нужен, чтобы
+    // external react/react-dom резолвились из webview и компонент с
+    // react-dom/server делили один инстанс React.
+    await symlink(path.join(ROOT, 'webview', 'node_modules'), path.join(tmpRoot, 'node_modules'), 'dir');
     const { build } = await import(pathToFileURL(extensionRequire.resolve('esbuild')).href);
     const result = await build({
       entryPoints: [path.join(ROOT, 'webview/src/sessions/SessionsPanel.tsx')],
@@ -27,7 +37,7 @@ async function renderPanel(props) {
       format: 'esm',
       platform: 'node',
       jsx: 'automatic',
-      external: ['react', 'react-dom', 'react/jsx-runtime'],
+      external: ['react', 'react-dom', 'react-dom/server', 'react/jsx-runtime'],
       write: false
     });
     await writeFile(outfile, result.outputFiles[0].text);
@@ -88,6 +98,11 @@ test('#026: render SessionsPanel — группа, строки, ARIA и отн�
   assert.match(html, /onSelect|data-session-row/);
   assert.match(html, /✎/);
   assert.match(html, /■/);
+  assert.match(html, /aria-label="Переименовать"/);
+  assert.match(html, /aria-label="Остановить"/);
+  assert.equal(SESSION_ACTION_LABELS.rename, 'Переименовать');
+  assert.equal(SESSION_ACTION_LABELS.stop, 'Остановить');
+  assert.equal(SESSION_ACTION_LABELS.delete, 'Удалить');
 });
 
 test('#026: render SessionsPanel — пустое состояние и ошибка', async () => {
@@ -137,6 +152,10 @@ test('#026: относительное время — границы и обно
 
 test('#026: клавиатура — Enter/Space активируют, стрелки зажимаются', () => {
   assert.equal(isActivationKey('Enter'), true);
+  const row = { name: 'row' };
+  const button = { name: 'button' };
+  assert.equal(isOwnRowEventTarget(row, row), true, 'событие самой строки');
+  assert.equal(isOwnRowEventTarget(button, row), false, 'событие кнопки не переключает сессию');
   assert.equal(isActivationKey(' '), true);
   assert.equal(isActivationKey('ArrowDown'), false);
   assert.equal(nextRowIndex(-1, 3, 1), 0);

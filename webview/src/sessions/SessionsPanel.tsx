@@ -3,11 +3,13 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 
 import {
   actionsFor,
-  filterAndSortSessions,
   formatRelativeTime,
+  groupSessions,
   isActivationKey,
+  isOwnRowEventTarget,
   nextRowIndex,
   RELATIVE_TIME_REFRESH_MS,
+  SESSION_ACTION_LABELS,
   type SessionAction,
   type SessionRowDto,
   type SessionsGroupDto
@@ -36,10 +38,7 @@ export function SessionsPanel({
     return () => clearInterval(timer);
   }, []);
 
-  const sessions = useMemo(
-    () => filterAndSortSessions(group.sessions, query),
-    [group.sessions, query]
-  );
+  const sessions = useMemo(() => groupSessions(group, query).sessions, [group, query]);
 
   const moveFocus = (delta: number): void => {
     const rows = listRef.current?.querySelectorAll<HTMLElement>('[data-session-row]');
@@ -112,6 +111,11 @@ export function SessionsPanel({
               data-session-row
               onClick={() => onSelect(session.id)}
               onKeyDown={(event) => {
+                // Enter/Space на вложенной кнопке действия не должны
+                // переключать сессию — кнопка сама обработает активацию.
+                if (!isOwnRowEventTarget(event.target, event.currentTarget)) {
+                  return;
+                }
                 if (isActivationKey(event.key)) {
                   event.preventDefault();
                   onSelect(session.id);
@@ -137,6 +141,8 @@ export function SessionsPanel({
                     key={action}
                     type="button"
                     className="dsh-button"
+                    aria-label={SESSION_ACTION_LABELS[action]}
+                    title={SESSION_ACTION_LABELS[action]}
                     onClick={(event) => {
                       event.stopPropagation();
                       onAction(session.id, action);

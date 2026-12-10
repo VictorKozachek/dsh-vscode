@@ -42,6 +42,21 @@ export function isActivationKey(key: string): boolean {
   return key === 'Enter' || key === ' ';
 }
 
+/**
+ * Событие пришло от самой строки, а не всплыло из вложенной кнопки действия
+ * (#026). Иначе Enter/Space на «✎»/«■» переключал бы сессию вместо действия.
+ */
+export function isOwnRowEventTarget(target: unknown, currentTarget: unknown): boolean {
+  return target === currentTarget;
+}
+
+/** Доступные имена hover-действий для скринридеров. */
+export const SESSION_ACTION_LABELS: Readonly<Record<SessionAction, string>> = {
+  rename: 'Переименовать',
+  stop: 'Остановить',
+  delete: 'Удалить'
+};
+
 /** «сейчас», «5 мин», «4 ч», «2 д», «3 мес», иначе дата. */
 export function formatRelativeTime(updatedAt: string, now: Date = new Date()): RelativeTime {
   const timestamp = Date.parse(updatedAt);
