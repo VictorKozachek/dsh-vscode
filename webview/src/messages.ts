@@ -74,10 +74,15 @@ export const WEBVIEW_MESSAGE_TYPES = [
   'openNewSession',
   'retryChat',
   'settingsApply',
+  'sessionsSelect',
+  'sessionsAction',
+  'sessionsRefresh',
+  'sessionsClose',
   'showBoard',
   'panelTab',
   'boardRefresh',
   'boardInstall',
+  'boardHidePlugin',
   'boardOpenCard',
   'boardCreate',
   'boardClose',
@@ -107,7 +112,8 @@ export const EXTENSION_MESSAGE_TYPES = [
   'chatSession',
   'composerDraft',
   'replaceFeed',
-  'settingsOpen'
+  'settingsOpen',
+  'sessionsOpen'
 ] as const;
 
 /** Статус потока ответа. */
@@ -150,6 +156,19 @@ export interface ChatPanelState {
   readonly locale: 'ru' | 'en';
 }
 
+export interface SessionsRowDto {
+  readonly id: string;
+  readonly title: string;
+  readonly updatedAt: string;
+  readonly active: boolean;
+  readonly actions?: readonly ('rename' | 'stop' | 'delete')[];
+}
+export interface SessionsGroupDto {
+  readonly workspaceName: string;
+  readonly sessions: readonly SessionsRowDto[];
+  readonly activeId: string | null;
+  readonly error?: string;
+}
 export interface BoardCardDto {
   readonly id: string;
   readonly title: string;
@@ -170,6 +189,10 @@ export interface BoardPluginDto {
   readonly profile: string;
   readonly installCommand: string;
   readonly reason?: string;
+  /** Баннер скрыт пользователем навсегда (workspaceState, #042). */
+  readonly bannerHidden?: boolean;
+  /** Источник установки: локальный путь / GitHub / npm-пакет (#042). */
+  readonly source?: string;
 }
 export interface BoardDataDto {
   readonly columns: readonly BoardColumnDto[];
@@ -190,10 +213,15 @@ export type WebviewToExtension =
   | { readonly type: 'openNewSession' }
   | { readonly type: 'retryChat' }
   | { readonly type: 'settingsApply'; readonly values: Readonly<Record<string, unknown>> }
+  | { readonly type: 'sessionsSelect'; readonly id: string }
+  | { readonly type: 'sessionsAction'; readonly id: string; readonly action: 'rename' | 'stop' | 'delete' }
+  | { readonly type: 'sessionsRefresh' }
+  | { readonly type: 'sessionsClose' }
   | { readonly type: 'showBoard' }
   | { readonly type: 'panelTab'; readonly tab: 'chat' | 'board' }
   | { readonly type: 'boardRefresh' }
   | { readonly type: 'boardInstall' }
+  | { readonly type: 'boardHidePlugin' }
   | { readonly type: 'boardOpenCard'; readonly path: string }
   | { readonly type: 'boardCreate' }
   | { readonly type: 'boardClose' }
@@ -223,6 +251,7 @@ export type ExtensionToWebview =
   | { readonly type: 'composerDraft'; readonly text: string }
   | { readonly type: 'replaceFeed'; readonly records: readonly FeedRecordDto[] }
   | { readonly type: 'settingsOpen'; readonly values: Readonly<Record<string, unknown>> }
+  | { readonly type: 'sessionsOpen'; readonly group: SessionsGroupDto }
   | { readonly type: 'boardOpen'; readonly data: BoardDataDto }
   | {
       readonly type: 'panelMode';

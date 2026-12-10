@@ -43,6 +43,8 @@ export interface BoardPluginStatusDto {
   readonly profile: string;
   readonly installCommand: string;
   readonly reason?: string | undefined;
+  readonly bannerHidden?: boolean | undefined;
+  readonly source?: string | undefined;
 }
 
 export interface BoardDataDto {

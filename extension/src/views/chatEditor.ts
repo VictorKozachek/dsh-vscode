@@ -11,6 +11,7 @@ import type { ChatController } from './chatEvents';
 import { dispatchWebviewMessage } from './chatDispatch';
 import type {
   ApprovalDispatchPort,
+  BoardDispatchPort,
   ChatSessionDispatchPort,
   NewSessionDispatchPort,
   SettingsDispatchPort
@@ -36,6 +37,8 @@ export interface ChatEditorOptions {
   readonly approvals?: ApprovalDispatchPort | undefined;
   readonly chatSession?: ChatSessionDispatchPort | undefined;
   readonly settings?: SettingsDispatchPort | undefined;
+  /** Доска Kanban (#036/#042): установка/скрытие баннера из большой панели. */
+  readonly board?: BoardDispatchPort | undefined;
   readonly echo?: ((text: string, locale: 'ru' | 'en') => string) | undefined;
   readonly getActiveTab?: (() => 'chat' | 'board') | undefined;
   readonly setActiveTab?: ((tab: 'chat' | 'board') => void) | undefined;
@@ -270,7 +273,8 @@ export class ChatEditorController implements vscode.Disposable {
       newSession: this.#newSession,
       approvals: this.#approvals,
       chatSession: this.#chatSession,
-      settings: this.#settings
+      settings: this.#settings,
+      board: this.#options.board
     });
     if (message.kind === 'ready') {
       this.#syncChat();

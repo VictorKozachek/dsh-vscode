@@ -9,13 +9,33 @@
  *   роняет процесс (проверка backoff-рестарта);
  * - FAKE_ACP_HANG_PROMPT=1 — prompt не завершается, пока не придёт cancel;
  * - FAKE_ACP_LOG — файл, куда пишутся пришедшие методы (проверка notification).
+ * - FAKE_ACP_INIT_DELAY — задержка ответа initialize в мс (таймаут #039);
+ * - FAKE_ACP_INIT_SLOW_ONCE_FILE + FAKE_ACP_INIT_SLOW_MS — первый процесс
+ *   (пока файла-маркера нет) отвечает на initialize медленно, следующие —
+ *   быстро: проверка автоматического повтора после таймаута;
+ * - FAKE_ACP_INIT_STDERR — строка в stderr на старте (попадает в ошибку #039);
+ * - FAKE_ACP_IGNORE_SIGTERM=1 — процесс игнорирует мягкую остановку (проверка
+ *   ветки SIGKILL в повторе initialize #039).
  */
 
 import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 
+const startupStderr = process.env.FAKE_ACP_INIT_STDERR;
+if (typeof startupStderr === 'string' && startupStderr !== '') {
+  process.stderr.write(`${startupStderr}\n`);
+}
+
 const logPath = process.env.FAKE_ACP_LOG;
+const modelList = (process.env.FAKE_ACP_MODELS ?? '')
+  .split(',')
+  .map((item) => item.trim())
+  .filter((item) => item !== '');
+let currentModel =
+  (process.env.FAKE_ACP_MODEL ?? '').trim() !== ''
+    ? process.env.FAKE_ACP_MODEL.trim()
+    : (modelList[0] ?? '');
 let nextSession = 1;
 let pendingPrompt;
 let pendingPermission;
@@ -46,6 +66,27 @@ function respondError(id, code, message) {
 
 function notify(method, params) {
   process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', method, params })}\n`);
+}
+
+/** ACP `configOptions` с моделями (#041): текущая + плоский список. */
+function modelConfigOptions() {
+  if (modelList.length === 0) {
+    return [];
+  }
+  const values = modelList.map((model) => ({
+    value: JSON.stringify(['fake-provider', model]),
+    name: model
+  }));
+  return [
+    {
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select',
+      currentValue: JSON.stringify(['fake-provider', currentModel]),
+      options: [{ group: 'fake-provider', name: 'Fake', options: values }]
+    }
+  ];
 }
 
 const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
@@ -107,7 +148,19 @@ lines.on('line', (line) => {
           setTimeout(() => process.exit(1), 5);
         }
       };
-      const delay = Number(process.env.FAKE_ACP_INIT_DELAY ?? '0');
+      let delay = Number(process.env.FAKE_ACP_INIT_DELAY ?? '0');
+      const slowOnceFile = process.env.FAKE_ACP_INIT_SLOW_ONCE_FILE;
+      if (
+        typeof slowOnceFile === 'string' &&
+        slowOnceFile !== '' &&
+        !existsSync(slowOnceFile)
+      ) {
+        writeFileSync(slowOnceFile, 'slow');
+        const slowOnceMs = Number(process.env.FAKE_ACP_INIT_SLOW_MS ?? '400');
+        if (Number.isFinite(slowOnceMs) && slowOnceMs > 0) {
+          delay = Math.max(Number.isFinite(delay) ? delay : 0, slowOnceMs);
+        }
+      }
       if (Number.isFinite(delay) && delay > 0) {
         setTimeout(sendInit, delay);
       } else {
@@ -138,13 +191,32 @@ lines.on('line', (line) => {
     case 'session/new': {
       const sessionId = `sess-${String(nextSession)}`;
       nextSession += 1;
-      respond(message.id, { sessionId, configOptions: [] });
+      respond(message.id, { sessionId, configOptions: modelConfigOptions() });
       return;
     }
 
     case 'session/resume':
-      respond(message.id, { configOptions: [] });
+      respond(message.id, { configOptions: modelConfigOptions() });
       return;
+
+    case 'session/set_config_option': {
+      const value = typeof params.value === 'string' ? params.value : '';
+      if (params.configId === 'model' && value !== '') {
+        try {
+          const parsed = JSON.parse(value);
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            const model = parsed[parsed.length - 1];
+            if (typeof model === 'string' && model !== '') {
+              currentModel = model;
+            }
+          }
+        } catch {
+          currentModel = value;
+        }
+      }
+      respond(message.id, { configOptions: modelConfigOptions() });
+      return;
+    }
 
     case 'session/close':
       respond(message.id, {});
@@ -285,5 +357,9 @@ lines.on('line', (line) => {
 });
 
 process.on('SIGTERM', () => {
+  // #039: проверка ветки SIGKILL — процесс может игнорировать мягкую остановку.
+  if (process.env.FAKE_ACP_IGNORE_SIGTERM === '1') {
+    return;
+  }
   process.exit(0);
 });

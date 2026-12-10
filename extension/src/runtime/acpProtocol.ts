@@ -96,7 +96,144 @@ export interface AcpSessionSummary {
   readonly id: string;
   readonly workspaceId: string;
   readonly title?: string | undefined;
+  readonly model?: string | undefined;
   readonly updatedAt: string;
+}
+
+/** Текущая модель и список моделей из ACP `configOptions` (#041). */
+export interface AcpModelConfig {
+  /** Модель активной сессии (id без провайдера), если рантайм её сообщил. */
+  readonly current?: string | undefined;
+  /** Доступные модели — для шапки/диалога New Session. */
+  readonly models: readonly string[];
+}
+
+/** Модель из значения config-option: `["provider","model"]`, `model` или строка. */
+function modelIdFromValue(value: unknown): string | undefined {
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (trimmed === '') {
+      return undefined;
+    }
+    if (trimmed.startsWith('[')) {
+      try {
+        const parsed: unknown = JSON.parse(trimmed);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          const model = parsed[parsed.length - 1];
+          return typeof model === 'string' && model.trim() !== '' ? model.trim() : undefined;
+        }
+      } catch {
+        // не JSON — считаем строкой модели
+      }
+    }
+    return trimmed;
+  }
+  if (isRecord(value) && typeof value['model'] === 'string' && value['model'].trim() !== '') {
+    return value['model'].trim();
+  }
+  return undefined;
+}
+
+/** Найти config-option модели (`id: model` или `category: model`). */
+function findModelOption(configOptions: unknown): Record<string, unknown> | undefined {
+  if (!Array.isArray(configOptions)) {
+    return undefined;
+  }
+  return configOptions
+    .filter(isRecord)
+    .find(
+      (option) =>
+        option['id'] === 'model' ||
+        option['category'] === 'model' ||
+        option['id'] === 'session.model'
+    );
+}
+
+interface ModelOptionEntry {
+  readonly value: string;
+  readonly label: string;
+}
+
+/** Плоский список опций модели: поддерживает группы `{options:[...]}`. */
+function modelOptionEntries(modelOption: Record<string, unknown>): ModelOptionEntry[] {
+  const entries: ModelOptionEntry[] = [];
+  const walk = (items: unknown): void => {
+    if (!Array.isArray(items)) {
+      return;
+    }
+    for (const item of items) {
+      if (!isRecord(item)) {
+        continue;
+      }
+      const nested = item['options'];
+      if (Array.isArray(nested)) {
+        walk(nested);
+        continue;
+      }
+      const value = item['value'];
+      if (typeof value !== 'string' || value === '') {
+        continue;
+      }
+      const name = typeof item['name'] === 'string' ? item['name'].trim() : '';
+      const label = name !== '' ? name : modelIdFromValue(value);
+      if (label !== undefined) {
+        entries.push({ value, label });
+      }
+    }
+  };
+  walk(modelOption['options']);
+  return entries;
+}
+
+/**
+ * `configOptions` ACP → модель сессии и список моделей (#041).
+ *
+ * Реальный `dsh --profile acp` отдаёт модели в ответах `session/new` и
+ * `session/resume`: `currentValue` — JSON `["provider","model"]`, `options` —
+ * плоский/сгруппированный список с `name` модели. `session/list` моделей не
+ * содержит, поэтому источник — именно config-option.
+ */
+export function parseModelConfigOptions(configOptions: unknown): AcpModelConfig {
+  const modelOption = findModelOption(configOptions);
+  if (modelOption === undefined) {
+    return { models: [] };
+  }
+  const entries = modelOptionEntries(modelOption);
+  const models: string[] = [];
+  for (const entry of entries) {
+    if (!models.includes(entry.label)) {
+      models.push(entry.label);
+    }
+  }
+  const currentValue = modelOption['currentValue'];
+  const current =
+    entries.find((entry) => entry.value === currentValue)?.label ??
+    modelIdFromValue(currentValue);
+  if (current !== undefined && !models.includes(current)) {
+    models.push(current);
+  }
+  return {
+    ...(current === undefined ? {} : { current }),
+    models
+  };
+}
+
+/** Значение config-option для выбранной модели (для `session/set_config_option`). */
+export function findModelOptionValue(
+  configOptions: unknown,
+  model: string
+): string | undefined {
+  const modelOption = findModelOption(configOptions);
+  if (modelOption === undefined) {
+    return undefined;
+  }
+  const wanted = model.trim().toLowerCase();
+  if (wanted === '') {
+    return undefined;
+  }
+  return modelOptionEntries(modelOption).find(
+    (entry) => entry.label.toLowerCase() === wanted
+  )?.value;
 }
 
 /** `session/list` → `session.list`. */
