@@ -107,7 +107,8 @@ test('состояния: загрузка, пусто, ошибка', () => {
     snapshot: snapshot({ status: 'offline' }),
     sessions: [session('s', '2026-11-13T10:00:00.000Z')]
   });
-  assert.equal(offline.kind, 'error', 'остановленный рантайм не роняет панель');
+  assert.equal(offline.kind, 'ready', 'сохранённые сессии видны при offline');
+  assert.equal(offline.offline, true);
 });
 
 test('SessionRefreshLoop: опрос только пока видимо, reset переставляет таймер', () => {
@@ -186,6 +187,7 @@ test('подпись с пресетом и моделью, бейдж error д�
   const view = buildSessionsView({
     now: NOW,
     snapshot: snapshot({ sessionId: null }),
+    filter: 'all',
     sessions: [
       session('sess-1', '2026-11-13T10:00:00.000Z', {
         preset: 'worker',
@@ -225,4 +227,143 @@ test('bucketOf: «вчера» — календарный вчерашний д�
   const now = new Date(2026, 10, 13, 10, 0, 0);
   assert.equal(bucketOf(new Date(2026, 10, 12, 23, 59, 0).toISOString(), now), 'yesterday');
   assert.equal(bucketOf(new Date(2026, 10, 11, 23, 59, 0).toISOString(), now), 'earlier');
+});
+
+test('locked-сессия: бейдж и подсказка «занята приложением»', () => {
+  const view = buildSessionsView({
+    now: NOW,
+    snapshot: snapshot({ sessionId: 'other' }),
+    sessions: [session('s', '2026-11-13T10:00:00.000Z', { title: 'Чужая', locked: true })]
+  });
+  const item = view.groups.flatMap((group) => group.items).find((entry) => entry.id === 's');
+  assert.ok(item);
+  assert.equal(item.badge, 'locked');
+  assert.match(item.description, /занята приложением/);
+  assert.match(item.tooltip, /read-only/);
+});
+
+test('sessionLabel: id с префиксом session- не попадает в имя', () => {
+  assert.equal(
+    sessionLabel({ id: 'session-6b8d090d-8852-4f60', workspaceId: 'ws', updatedAt: '' }),
+    'Сессия 6b8d090d'
+  );
+  assert.equal(
+    sessionLabel({ id: 'session-6b8d', workspaceId: 'ws', title: '  ', updatedAt: '' }),
+    'Сессия 6b8d'
+  );
+  assert.equal(
+    sessionLabel({ id: 'session-6b8d', workspaceId: 'ws', title: 'Оркестратор', updatedAt: '' }),
+    'Оркестратор'
+  );
+});
+
+test('offline: сохранённые сессии показываются с offline-флагом', () => {
+  const view = buildSessionsView({
+    now: NOW,
+    snapshot: { ...snapshot(), status: 'offline' },
+    sessions: [session('s', '2026-11-13T10:00:00.000Z', { title: 'Store' })]
+  });
+  assert.equal(view.kind, 'ready');
+  assert.equal(view.offline, true);
+  assert.equal(view.groups[0].items[0].label, 'Store');
+});
+
+
+test('#040: по умолчанию «мои» — роли скрыты, переключатель показывает их', () => {
+  const sessions = [
+    session('mine-1', '2026-11-13T10:00:00.000Z', { title: 'Моя сессия', preset: 'standard' }),
+    session('role-1', '2026-11-13T11:00:00.000Z', { title: 'Worker', preset: 'worker' }),
+    session('role-2', '2026-11-13T12:00:00.000Z', { title: 'Reviewer', preset: 'reviewer' })
+  ];
+  const mine = buildSessionsView({ now: NOW, snapshot: snapshot(), sessions });
+  assert.equal(mine.kind, 'ready');
+  assert.equal(mine.filter, 'mine');
+  assert.equal(mine.mineCount, 1);
+  assert.equal(mine.roleCount, 2);
+  assert.deepEqual(
+    mine.groups.flatMap((group) => group.items.map((item) => item.id)),
+    ['mine-1'],
+    'по умолчанию только своя сессия'
+  );
+
+  const all = buildSessionsView({ now: NOW, snapshot: snapshot(), sessions, filter: 'all' });
+  assert.equal(all.kind, 'ready');
+  const items = all.groups.flatMap((group) => group.items);
+  assert.equal(items.length, 3);
+  const worker = items.find((item) => item.id === 'role-1');
+  assert.equal(worker?.role, 'worker');
+  assert.match(worker?.description ?? '', /роль: worker/);
+  assert.equal(items.find((item) => item.id === 'mine-1')?.role, undefined);
+
+  const roles = buildSessionsView({
+    now: NOW,
+    snapshot: snapshot(),
+    sessions,
+    filter: 'roles-only'
+  });
+  assert.equal(roles.kind, 'ready');
+  assert.deepEqual(
+    roles.groups.flatMap((group) => group.items.map((item) => item.id)).sort(),
+    ['role-1', 'role-2']
+  );
+});
+
+test('#040: если «моих» нет — подсказка «Показать сессии ролей» с командой', () => {
+  const view = buildSessionsView({
+    now: NOW,
+    snapshot: snapshot(),
+    sessions: [session('role-1', '2026-11-13T11:00:00.000Z', { preset: 'worker' })],
+    filter: 'mine'
+  });
+  assert.equal(view.kind, 'ready');
+  assert.deepEqual(view.groups, []);
+  assert.equal(view.notice?.label, 'Показать сессии ролей (1)');
+  assert.deepEqual(view.notice?.command, {
+    command: 'dsh.sessions.toggleRoles',
+    title: 'Показать сессии ролей'
+  });
+});
+
+test('#040: поиск по названию без учёта регистра; пусто — подсказка', () => {
+  const sessions = [
+    session('s-1', '2026-11-13T10:00:00.000Z', { title: 'Ремонт кухни' }),
+    session('s-2', '2026-11-13T11:00:00.000Z', { title: 'Другое' })
+  ];
+  const found = buildSessionsView({
+    now: NOW,
+    snapshot: snapshot(),
+    sessions,
+    query: '  КУХНИ '
+  });
+  assert.equal(found.kind, 'ready');
+  assert.deepEqual(
+    found.groups.flatMap((group) => group.items.map((item) => item.id)),
+    ['s-1']
+  );
+  assert.equal(found.query, 'КУХНИ');
+
+  const empty = buildSessionsView({
+    now: NOW,
+    snapshot: snapshot(),
+    sessions,
+    query: 'ничего-нет'
+  });
+  assert.equal(empty.kind, 'ready');
+  assert.deepEqual(empty.groups, []);
+  assert.match(empty.notice?.label ?? '', /Ничего не найдено по «ничего-нет»/);
+  assert.equal(empty.notice?.command?.command, 'dsh.sessions.search');
+});
+
+test('#040: активная ролевая сессия не прячется фильтром «мои»', () => {
+  const view = buildSessionsView({
+    now: NOW,
+    snapshot: snapshot({ sessionId: 'role-active' }),
+    sessions: [session('role-active', '2026-11-13T11:00:00.000Z', { preset: 'dispatcher' })],
+    filter: 'mine'
+  });
+  assert.equal(view.kind, 'ready');
+  assert.deepEqual(
+    view.groups.flatMap((group) => group.items.map((item) => item.id)),
+    ['role-active']
+  );
 });

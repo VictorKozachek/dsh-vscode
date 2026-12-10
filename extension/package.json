@@ -58,6 +58,15 @@
     },
     "commands": [
       {
+        "command": "dsh.openChat",
+        "title": "Open Chat",
+        "category": "DSH",
+        "icon": {
+          "light": "media/dsh.svg",
+          "dark": "media/dsh.svg"
+        }
+      },
+      {
         "command": "dsh.newSession",
         "title": "New Session",
         "category": "DSH"
@@ -170,6 +179,38 @@
         "category": "DSH"
       },
       {
+        "command": "dsh.openRight",
+        "title": "Открыть справа",
+        "category": "DSH"
+      },
+      {
+        "command": "dsh.kanban.openBoard",
+        "title": "Открыть Kanban-доску",
+        "category": "DSH"
+      },
+      {
+        "command": "dsh.showBoard",
+        "title": "Показать доску",
+        "category": "DSH"
+      },
+      {
+        "command": "dsh.sessions.search",
+        "title": "Поиск сессий",
+        "category": "DSH",
+        "icon": "$(search)"
+      },
+      {
+        "command": "dsh.sessions.toggleRoles",
+        "title": "Показать/Скрыть сессии ролей",
+        "category": "DSH",
+        "icon": "$(eye)"
+      },
+      {
+        "command": "dsh.sessions.openPanel",
+        "title": "Open Sessions Panel",
+        "category": "DSH"
+      },
+      {
         "command": "dsh.setupRuntime",
         "title": "Setup Runtime",
         "category": "DSH"
@@ -187,6 +228,12 @@
           "type": "string",
           "default": "acp",
           "description": "Профиль DSH-рантайма: acp (automation-only JSON-RPC stdio) или web (HTTP GUI)."
+        },
+        "dsh.runtime.initializeTimeoutMs": {
+          "type": "number",
+          "default": 90000,
+          "minimum": 1000,
+          "description": "Сколько миллисекунд ждать handshake ACP (initialize) при запуске DSH. Большие воркспейсы и несколько окон VS Code стартуют дольше 30 с — дефолт 90 000."
         },
         "dsh.autoStart": {
           "type": "boolean",
@@ -278,6 +325,31 @@
           },
           "default": [],
           "description": "Дополнительные модели профиля для формы New Session."
+        },
+        "dsh.chat.editorOpen": {
+          "type": "string",
+          "enum": [
+            "onSessionSelect",
+            "always",
+            "manual"
+          ],
+          "default": "onSessionSelect",
+          "description": "Открывать большой чат в редакторе: при выборе сессии, всегда или вручную"
+        },
+        "dsh.sessions.filter": {
+          "type": "string",
+          "enum": [
+            "mine",
+            "all",
+            "roles-only"
+          ],
+          "enumDescriptions": [
+            "Только свои сессии (standard/без роли), сессии ролей скрыты.",
+            "Все сессии воркспейса: и свои, и роли.",
+            "Только сессии ролей и агентов (worker/reviewer/verifier/…)."
+          ],
+          "default": "mine",
+          "description": "Что показывать в панели Sessions: свои сессии, все или только роли/агенты."
         }
       }
     },
@@ -304,6 +376,21 @@
           "command": "dsh.sessions.refresh",
           "when": "view == dsh.sessions",
           "group": "navigation@2"
+        },
+        {
+          "command": "dsh.openChat",
+          "when": "view == dsh.chat",
+          "group": "navigation"
+        },
+        {
+          "command": "dsh.sessions.search",
+          "when": "view == dsh.sessions",
+          "group": "navigation@3"
+        },
+        {
+          "command": "dsh.sessions.toggleRoles",
+          "when": "view == dsh.sessions",
+          "group": "navigation@4"
         }
       ],
       "view/item/context": [
@@ -331,8 +418,14 @@
           "command": "dsh.sessions.delete",
           "when": "view == dsh.sessions && viewItem =~ /^dshSession/",
           "group": "9_danger@1"
+        },
+        {
+          "command": "dsh.showBoard",
+          "when": "view == dsh.kanban && viewItem == dshKanbanCard",
+          "group": "inline"
         }
-      ]
+      ],
+      "commandPalette": []
     }
   },
   "scripts": {

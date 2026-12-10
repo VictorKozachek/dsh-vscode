@@ -9,7 +9,12 @@
  * `import type` и стираются при исполнении.
  */
 
-import type { ChatSessionDto, ChatStreamStatus, ExtensionMessage } from './chatHtml';
+import type {
+  ChatPanelStateDto,
+  ChatSessionDto,
+  ChatStreamStatus,
+  ExtensionMessage
+} from './chatHtml';
 import { SessionTranscriptStore } from './chatTranscript';
 
 /** Порт моста: подписка на события и вызов методов. */
@@ -139,6 +144,11 @@ export interface ChatControllerOptions {
   readonly logger?: ((line: string) => void) | undefined;
   /** Привязка к активной сессии: история, черновик, статус (#024). */
   readonly sessions?: ChatSessionsPort | undefined;
+  /**
+   * Состояние шапки панели (#041): при смене сессии контроллер присылает
+   * обновлённое состояние, чтобы «Model» показывал модель активной сессии.
+   */
+  readonly panelState?: (() => Omit<ChatPanelStateDto, 'status'>) | undefined;
   /** CTA «Создать сессию» из composer. */
   readonly openNewSession?: (() => void) | undefined;
 }
@@ -190,6 +200,7 @@ export class ChatController {
   readonly #sessions: ChatSessionsPort | undefined;
   readonly #transcript = new SessionTranscriptStore();
   readonly #openNewSession: (() => void) | undefined;
+  readonly #panelState: (() => Omit<ChatPanelStateDto, 'status'>) | undefined;
   #boundSessionId: string | null = null;
   /** Последний отправленный текст — для «Повторить» после ошибки. */
   #lastInput: string | null = null;
@@ -208,6 +219,7 @@ export class ChatController {
     this.#log = options.logger ?? (() => undefined);
     this.#sessions = options.sessions;
     this.#openNewSession = options.openNewSession;
+    this.#panelState = options.panelState;
 
     this.#batcher = new TokenBatcher({
       emit: (text) => {
@@ -490,6 +502,9 @@ export class ChatController {
     if (sessionId === null || this.#sessions === undefined) {
       return;
     }
+    if (sanitizeDraft(text, sessionId) === '' && text !== '') {
+      return;
+    }
     void this.#sessions.setDraft(sessionId, text);
   }
 
@@ -550,6 +565,7 @@ export class ChatController {
     const changed = snapshot.sessionId !== this.#boundSessionId;
     if (!changed && !force) {
       this.#post({ type: 'chatSession', session: this.#sessionDto(snapshot) });
+      this.#postPanelState();
       return;
     }
     if (changed) {
@@ -585,14 +601,25 @@ export class ChatController {
       })
     });
     this.#post({ type: 'chatSession', session: this.#sessionDto(snapshot) });
+    this.#postPanelState();
     this.#post({
       type: 'composerDraft',
-      text:
-        snapshot.sessionId === null
-          ? ''
-          : (this.#sessions?.getDraft(snapshot.sessionId) ?? '')
+      text: sanitizeDraft(
+        snapshot.sessionId === null ? '' : (this.#sessions?.getDraft(snapshot.sessionId) ?? ''),
+        snapshot.sessionId
+      )
     });
     this.#post({ type: 'chatStatus', status: 'idle' });
+  }
+
+  /** Обновить «Model» в шапке: реальная модель активной сессии (#041). */
+  #postPanelState(): void {
+    if (this.#panelState === undefined) {
+      return;
+    }
+    const status =
+      this.#status === 'streaming' ? 'thinking' : this.#status === 'idle' ? 'idle' : 'stopped';
+    this.#post({ type: 'state', state: { ...this.#panelState(), status } });
   }
 
   #sessionDto(snapshot: ChatSessionSnapshot): ChatSessionDto {
@@ -604,9 +631,13 @@ export class ChatController {
         : hasHistory
           ? 'replayed'
           : 'empty';
+    const fallbackTitle =
+      snapshot.sessionId === null
+        ? null
+        : `Сессия ${snapshot.sessionId.replace(/^session-/, '').slice(0, 8)}`;
     return {
       sessionId: snapshot.sessionId,
-      title: snapshot.title,
+      title: snapshot.title !== null && snapshot.title.trim() !== '' ? snapshot.title : fallbackTitle,
       model: snapshot.model ?? '',
       preset: snapshot.preset ?? 'standard',
       status: snapshot.status,
@@ -641,4 +672,16 @@ export class ChatController {
     this.#cancelRequested = false;
     this.#batcher.dispose();
   }
+}
+
+/** Черновик не должен содержать id сессии (баг #027). */
+export function sanitizeDraft(text: string, sessionId: string | null): string {
+  const trimmed = text.trim();
+  if (trimmed === '') {
+    return '';
+  }
+  if (sessionId !== null && (trimmed === sessionId || trimmed === sessionId.replace(/^session-/, ''))) {
+    return '';
+  }
+  return /^session-[0-9a-f-]{8,}$/i.test(trimmed) ? '' : text;
 }

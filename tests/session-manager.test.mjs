@@ -520,3 +520,75 @@ test('create передаёт в session.create полный набор опци
   });
   manager.dispose();
 });
+
+test('list проходит все страницы session/list и не дублирует сессии', async () => {
+  const bridge = createBridge({
+    'session.list': async (params) => {
+      if (params.cursor === undefined) {
+        return {
+          sessions: [{ id: 'a', workspaceId: 'ws_1', updatedAt: '2026-11-17T10:00:00Z' }],
+          nextCursor: 'page-2'
+        };
+      }
+      return {
+        sessions: [
+          { id: 'a', workspaceId: 'ws_1', updatedAt: '2026-11-17T10:00:00Z' },
+          { id: 'b', workspaceId: 'ws_1', updatedAt: '2026-11-17T09:00:00Z' }
+        ]
+      };
+    }
+  });
+  const manager = createManager({ bridge, storage: createStorage(), persistence: createPersistence() });
+  const sessions = await manager.list();
+  assert.deepEqual(sessions.map((item) => item.id).sort(), ['a', 'b']);
+  assert.equal(bridge.count('session.list'), 2, 'две страницы запрошены');
+  const second = bridge.calls.filter((call) => call.method === 'session.list')[1];
+  assert.equal(second.params.cursor, 'page-2');
+});
+
+test('#041: модель сессии — из рантайма, список моделей доступен диалогу', async () => {
+  let current = 'deepseek-chat';
+  const bridge = createBridge({
+    'session.create': (params) => {
+      current = typeof params.model === 'string' ? params.model : 'deepseek-chat';
+      return { sessionId: 'sess_model', createdAt: '2026-11-09T12:00:00.000Z' };
+    },
+    'session.resume': () => ({
+      session: { id: 'sess_model', workspaceId: 'ws_1', updatedAt: '2026-11-09T12:00:00.000Z' }
+    })
+  });
+  bridge.sessionModel = () => current;
+  bridge.availableModels = ['deepseek-chat', 'deepseek-flash'];
+  const manager = createManager({ bridge });
+
+  const created = await manager.create({ model: 'deepseek-flash' });
+  assert.equal(created.model, 'deepseek-flash');
+  assert.deepEqual(manager.availableModels, ['deepseek-chat', 'deepseek-flash']);
+
+  current = 'deepseek-v4-flash';
+  const resumed = await manager.resume('sess_model');
+  assert.equal(resumed.model, 'deepseek-v4-flash');
+  assert.equal(manager.state.model, 'deepseek-v4-flash');
+});
+
+test('#041: без данных рантайма модель — null (fallback решает UI)', async () => {
+  const bridge = createBridge({
+    'session.create': () => ({
+      sessionId: 'sess_nomodel',
+      createdAt: '2026-11-09T12:00:00.000Z'
+    })
+  });
+  const manager = createManager({ bridge });
+  const created = await manager.create({ model: ' настроенная ' });
+  assert.equal(created.model, 'настроенная', 'переданная в create модель — запасной вариант');
+  assert.deepEqual(manager.availableModels, []);
+
+  const second = createBridge({
+    'session.create': () => ({
+      sessionId: 'sess_nomodel_2',
+      createdAt: '2026-11-09T12:00:00.000Z'
+    })
+  });
+  const manager2 = createManager({ bridge: second });
+  assert.equal((await manager2.create()).model, null, 'не выдумываем модель');
+});

@@ -91,6 +91,7 @@ function createFakeVscode({ settings = {} } = {}) {
       }
     },
     env: { language: 'ru' },
+    ViewColumn: { Active: -1, Beside: -2, One: 1, Two: 2 },
     window: {
       createStatusBarItem(id, alignment, priority) {
         const item = {
@@ -121,6 +122,9 @@ function createFakeVscode({ settings = {} } = {}) {
           appendLine(line) {
             state.output.push(line);
           },
+          show() {
+            state.outputShown = true;
+          },
           dispose() {}
         };
       },
@@ -128,12 +132,23 @@ function createFakeVscode({ settings = {} } = {}) {
         state.messages.push(message);
         return undefined;
       },
-      async showErrorMessage(message) {
+      async showErrorMessage(message, ...actions) {
         state.errors.push(message);
-        return undefined;
+        state.errorActions ??= [];
+        state.errorActions.push(actions);
+        // Тест может придержать диалог (errorGate), чтобы проверить состояние
+        // до нажатия кнопки, и только потом ответить (state.errorAction).
+        if (state.errorGate !== undefined) {
+          await state.errorGate;
+        }
+        const action = state.errorAction;
+        state.errorAction = undefined;
+        return action;
       },
-      async showWarningMessage(message) {
+      async showWarningMessage(message, ...actions) {
         state.messages.push(message);
+        state.warningActions ??= [];
+        state.warningActions.push(actions);
         return undefined;
       },
       async showQuickPick(items) {
@@ -166,8 +181,49 @@ function createFakeVscode({ settings = {} } = {}) {
         };
       },
       async showInputBox() {
-        return undefined;
+        return state.inputValue;
       },
+      createWebviewPanel(viewType, title, column, options) {
+        const panel = {
+          viewType,
+          title,
+          column,
+          options,
+          webview: {
+            options: {},
+            html: '',
+            cspSource: 'vscode-resource:',
+            asWebviewUri: (uri) => uri,
+            postMessage: async (message) => {
+              state.panelMessages ??= [];
+              state.panelMessages.push(message);
+              return true;
+            },
+            onDidReceiveMessage(listener) {
+              panel.webview.listener = listener;
+              return { dispose() {} };
+            }
+          },
+          reveal(column, preserveFocus) {
+            panel.revealArgs = [column, preserveFocus];
+          },
+          onDidDispose(listener) {
+            panel.disposeListener = listener;
+            return { dispose() {} };
+          },
+          dispose() {
+            panel.disposed = true;
+          }
+        };
+        state.webviewPanels ??= [];
+        state.webviewPanels.push(panel);
+        return panel;
+      },
+      registerWebviewPanelSerializer(viewType, serializer) {
+        state.panelSerializers ??= new Map();
+        state.panelSerializers.set(viewType, serializer);
+        return { dispose() {} };
+      }
     },
     commands: {
       registerCommand(id, handler) {
@@ -282,6 +338,12 @@ function resolveChatView(state) {
     }
   };
   provider.resolveWebviewView(view);
+  // Настоящий webview присылает ready; без него provider держит сообщения в
+  // очереди (гонка resolve→ready, #036).
+  const listener = state.webviewListeners.at(-1);
+  if (typeof listener === 'function') {
+    void listener({ type: 'ready' });
+  }
   return view;
 }
 
@@ -391,9 +453,12 @@ test('активация: все команды каркаса зарегист�
   const commandIds = [...state.commands.keys()].sort();
   assert.deepEqual(commandIds, [
     'dsh.choosePrimaryWorkspace',
+    'dsh.kanban.openBoard',
     'dsh.kanban.openCard',
     'dsh.kanban.refresh',
     'dsh.newSession',
+    'dsh.openChat',
+    'dsh.openRight',
     'dsh.openSettings',
     'dsh.openTaskBoard',
     'dsh.pruneWorkspaces',
@@ -403,13 +468,17 @@ test('активация: все команды каркаса зарегист�
     'dsh.revertLastEdit',
     'dsh.sessions.create',
     'dsh.sessions.delete',
+    'dsh.sessions.openPanel',
     'dsh.sessions.openTranscript',
     'dsh.sessions.refresh',
     'dsh.sessions.rename',
     'dsh.sessions.resume',
+    'dsh.sessions.search',
     'dsh.sessions.select',
     'dsh.sessions.stop',
+    'dsh.sessions.toggleRoles',
     'dsh.setupRuntime',
+    'dsh.showBoard',
     'dsh.showContextInspector',
     'dsh.stopAgent',
     'dsh.switchWorkspace'
@@ -564,6 +633,90 @@ test('активация: без открытой папки lifecycle не со
   assert.equal(extension.getDshRuntime(), undefined);
   assert.equal(state.errors.length, 0);
   extension.deactivate();
+});
+
+test('#039: таймаут initialize — failed с действиями, статус-бар, повтор из UI', async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), 'dsh-activation-init-timeout-'));
+  const previousDelay = process.env.FAKE_ACP_INIT_DELAY;
+  const previousStderr = process.env.FAKE_ACP_INIT_STDERR;
+  process.env.FAKE_ACP_INIT_DELAY = '60000';
+  process.env.FAKE_ACP_INIT_STDERR = 'boot: тест таймаута initialize';
+  const { fake, state } = createFakeVscode({
+    settings: {
+      'dsh.executablePath': path.resolve('tests/fixtures/fake-acp-runtime.mjs'),
+      'dsh.profile': 'acp',
+      // Настраиваемый таймаут: 500 мс вместо жёстких 30 с (#039).
+      'dsh.runtime.initializeTimeoutMs': 500,
+      'dsh.workspace.graceMinutes': 0
+    }
+  });
+  state.workspaceFolders = [{ name: 'ws', index: 0, uri: { fsPath: workspace } }];
+  // Диалог придерживаем, чтобы проверить failed-состояние до нажатия кнопки;
+  // затем «Повторить» перезапускает рантайм, второй диалог — без ответа.
+  let releaseDialog;
+  state.errorGate = new Promise((resolve) => {
+    releaseDialog = resolve;
+  });
+  const extension = loadExtensionWithFakeVscode(fake);
+  try {
+    extension.activate({
+      subscriptions: [],
+      globalState: { get: () => undefined, update: async () => undefined }
+    });
+    const deadline = Date.now() + 10_000;
+    while (Date.now() < deadline && state.errors.length === 0) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    assert.ok(state.errors.length > 0, 'ошибка запуска показана в UI');
+    const message = state.errors[0];
+    assert.match(message, /initialize/);
+    assert.match(message, /initializeTimeoutMs=500/);
+    assert.match(message, /cwd=/);
+    assert.match(message, /boot: тест таймаута initialize/);
+    assert.deepEqual(state.errorActions[0], ['Повторить', 'Открыть лог', 'Указать путь']);
+    assert.match(state.statusBar.text, /failed/);
+    assert.ok(
+      state.output.some((line) => /DSH stderr:/.test(line)),
+      'stderr процесса в логе'
+    );
+
+    // «Повторить» из диалога поднимает рантайм заново (тот же timeout).
+    state.errorAction = 'Повторить';
+    state.errorGate = undefined;
+    releaseDialog();
+    const retryDeadline = Date.now() + 10_000;
+    while (
+      Date.now() < retryDeadline &&
+      (state.output.filter((line) => /ACP: запуск/.test(line)).length < 2 ||
+        state.errors.length < 2)
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    assert.ok(
+      state.output.filter((line) => /ACP: запуск/.test(line)).length >= 2,
+      'кнопка Повторить перезапускает рантайм'
+    );
+    assert.ok(state.errors.length >= 2, 'повторный таймаут снова показан пользователю');
+    const failedDeadline = Date.now() + 5000;
+    while (Date.now() < failedDeadline && !/failed/.test(state.statusBar.text)) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    assert.match(state.statusBar.text, /failed/);
+  } finally {
+    releaseDialog?.();
+    await extension.deactivate();
+    if (previousDelay === undefined) {
+      delete process.env.FAKE_ACP_INIT_DELAY;
+    } else {
+      process.env.FAKE_ACP_INIT_DELAY = previousDelay;
+    }
+    if (previousStderr === undefined) {
+      delete process.env.FAKE_ACP_INIT_STDERR;
+    } else {
+      process.env.FAKE_ACP_INIT_STDERR = previousStderr;
+    }
+    await rm(workspace, { recursive: true, force: true });
+  }
 });
 
 test('активация: рантайм #021 стартует из Extension Host, session.list/create, stop', async () => {
@@ -759,6 +912,108 @@ test('активация: форма восстанавливает послед
   assert.equal(open.form.values.approval, 'never');
 });
 
+test('#041: диалог New Session получает список моделей рантайма', async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), 'dsh-activation-models-'));
+  const previousModels = process.env.FAKE_ACP_MODELS;
+  process.env.FAKE_ACP_MODELS = 'deepseek-chat,deepseek-flash';
+  const { fake, state } = createFakeVscode({
+    settings: {
+      'dsh.executablePath': path.resolve('tests/fixtures/fake-acp-runtime.mjs'),
+      'dsh.profile': 'acp',
+      'dsh.defaultModel': 'deepseek-chat',
+      'dsh.workspace.graceMinutes': 0
+    }
+  });
+  state.workspaceFolders = [{ name: 'models', index: 0, uri: { fsPath: workspace } }];
+  const extension = loadExtensionWithFakeVscode(fake);
+  try {
+    extension.activate({
+      subscriptions: [],
+      extensionUri: { path: '/ext', fsPath: '/ext', toString: () => 'file:///ext' },
+      globalState: { get: () => undefined, update: async () => undefined }
+    });
+    resolveChatView(state);
+    const deadline = Date.now() + 8000;
+    while (
+      Date.now() < deadline &&
+      !state.output.some((line) => line.includes('рантайм подключён'))
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    await state.commands.get('dsh.newSession')();
+    await tick();
+    const open = state.webviewMessages.find((message) => message.type === 'newSessionOpen');
+    assert.ok(open, 'форма New Session открыта');
+    assert.ok(open.form.models.includes('deepseek-flash'), 'модель рантайма в списке');
+    assert.ok(open.form.models.includes('deepseek-chat'));
+  } finally {
+    await extension.deactivate();
+    if (previousModels === undefined) {
+      delete process.env.FAKE_ACP_MODELS;
+    } else {
+      process.env.FAKE_ACP_MODELS = previousModels;
+    }
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test('#041: шапка панели получает модель активной сессии из рантайма', async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), 'dsh-activation-header-model-'));
+  const previousModels = process.env.FAKE_ACP_MODELS;
+  const previousModel = process.env.FAKE_ACP_MODEL;
+  process.env.FAKE_ACP_MODELS = 'deepseek-chat,deepseek-flash';
+  process.env.FAKE_ACP_MODEL = 'deepseek-flash';
+  const { fake, state } = createFakeVscode({
+    settings: {
+      'dsh.executablePath': path.resolve('tests/fixtures/fake-acp-runtime.mjs'),
+      'dsh.profile': 'acp',
+      'dsh.defaultModel': 'deepseek-chat',
+      'dsh.workspace.graceMinutes': 0
+    }
+  });
+  state.workspaceFolders = [{ name: 'header-model', index: 0, uri: { fsPath: workspace } }];
+  const extension = loadExtensionWithFakeVscode(fake);
+  try {
+    extension.activate({
+      subscriptions: [],
+      extensionUri: { path: '/ext', fsPath: '/ext', toString: () => 'file:///ext' },
+      globalState: { get: () => undefined, update: async () => undefined }
+    });
+    resolveChatView(state);
+    const deadline = Date.now() + 8000;
+    while (
+      Date.now() < deadline &&
+      !state.output.some((line) => line.includes('рантайм подключён'))
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    await state.webviewListeners.at(-1)({ kind: 'ready' });
+    await tick();
+    const panelState = state.webviewMessages
+      .filter((message) => message.type === 'state')
+      .at(-1);
+    assert.ok(panelState, 'состояние панели отправлено');
+    assert.equal(
+      panelState.state.model,
+      'deepseek-flash',
+      'не глобальный dsh.defaultModel (deepseek-chat)'
+    );
+  } finally {
+    await extension.deactivate();
+    if (previousModels === undefined) {
+      delete process.env.FAKE_ACP_MODELS;
+    } else {
+      process.env.FAKE_ACP_MODELS = previousModels;
+    }
+    if (previousModel === undefined) {
+      delete process.env.FAKE_ACP_MODEL;
+    } else {
+      process.env.FAKE_ACP_MODEL = previousModel;
+    }
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
 test('инспектор контекста: реальные правила и Reload Context без рестарта', async () => {
   const { mkdtemp, writeFile, rm } = await import('node:fs/promises');
   const os = await import('node:os');
@@ -917,4 +1172,388 @@ test('Kanban: watcher с debounce обновляет колонки после �
   );
   await extension.deactivate();
   await rm(workspace, { recursive: true, force: true });
+});
+
+test('чат-панель: команда открывает одну WebviewPanel и не плодит вкладки', async () => {
+  const { fake, state } = createFakeVscode();
+  const extension = loadExtensionWithFakeVscode(fake);
+  extension.activate({
+    subscriptions: [],
+    extensionUri: { path: '/ext', fsPath: '/ext', toString: () => 'file:///ext' },
+    globalState: { get: () => undefined, update: async () => undefined }
+  });
+  await tick();
+  await state.commands.get('dsh.openChat')();
+  await tick();
+  assert.equal(state.webviewPanels.length, 1);
+  assert.equal(state.webviewPanels[0].viewType, 'dsh.chatEditor');
+  assert.equal(state.webviewPanels[0].column, -2, 'чат открывается Beside (сплит)');
+  await state.commands.get('dsh.openChat')();
+  await tick();
+  assert.equal(state.webviewPanels.length, 1, 'панель переиспользуется');
+  assert.deepEqual(state.webviewPanels[0].revealArgs, [-2, false], 'reveal Beside, фокус чату');
+  assert.ok(state.panelSerializers.has('dsh.chatEditor'), 'сериализатор зарегистрирован');
+});
+
+test('Kanban board: команда отдаёт колонки/статус плагина, install даёт команду', async () => {
+  const { mkdtemp, mkdir, rm } = await import('node:fs/promises');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const workspace = await mkdtemp(path.join(os.tmpdir(), 'dsh-board-activation-'));
+  await mkdir(path.join(workspace, '.kanban', 'tasks'), { recursive: true });
+  const { fake, state } = createFakeVscode({
+    settings: { 'dsh.kanban.enabled': true }
+  });
+  state.workspaceFolders = [{ name: 'board', index: 0, uri: { fsPath: workspace } }];
+  const extension = loadExtensionWithFakeVscode(fake);
+  extension.activate({
+    subscriptions: [],
+    extensionUri: { path: '/ext', fsPath: '/ext', toString: () => 'file:///ext' }
+  });
+  resolveChatView(state);
+
+  await state.commands.get('dsh.kanban.openBoard')();
+  await tick();
+  const open = state.webviewMessages.find((message) => message.type === 'boardOpen');
+  assert.ok(open, 'boardOpen отправлен');
+  assert.equal(open.data.columns.length, 8);
+  assert.equal(typeof open.data.plugin.installed, 'boolean');
+  assert.match(open.data.plugin.installCommand, /dsh plugin --profile .+ add/);
+
+  await state.webviewListeners.at(-1)({ type: 'boardInstall' });
+  for (let i = 0; i < 20 && !state.messages.some((m) => /Установите плагин/.test(m)); i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.ok(
+    state.messages.some((message) => /Установите плагин: dsh plugin/.test(message)),
+    `кнопка Установить показывает точную команду: ${JSON.stringify(state.messages)}`
+  );
+  await rm(workspace, { recursive: true, force: true });
+});
+
+test('Kanban board скрыта без .kanban/tasks или при выключенной настройке', async () => {
+  const { mkdtemp, rm } = await import('node:fs/promises');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const workspace = await mkdtemp(path.join(os.tmpdir(), 'dsh-board-empty-'));
+  const { fake, state } = createFakeVscode({ settings: { 'dsh.kanban.enabled': true } });
+  state.workspaceFolders = [{ name: 'empty', index: 0, uri: { fsPath: workspace } }];
+  const extension = loadExtensionWithFakeVscode(fake);
+  extension.activate({
+    subscriptions: [],
+    extensionUri: { path: '/ext', fsPath: '/ext', toString: () => 'file:///ext' }
+  });
+  resolveChatView(state);
+  await state.commands.get('dsh.kanban.openBoard')();
+  await tick();
+  assert.equal(
+    state.webviewMessages.some((message) => message.type === 'boardOpen'),
+    false,
+    'без .kanban/tasks boardOpen не отправляется'
+  );
+  assert.ok(
+    state.messages.some((message) => /нет \.kanban\/tasks или доска выключена/.test(message)),
+    'понятное сообщение'
+  );
+  await rm(workspace, { recursive: true, force: true });
+});
+
+test('чат-панель: serializer восстанавливает сохранённую сессию', async () => {
+  const { fake, state } = createFakeVscode();
+  const extension = loadExtensionWithFakeVscode(fake);
+  extension.activate({
+    subscriptions: [],
+    extensionUri: { path: '/ext', fsPath: '/ext', toString: () => 'file:///ext' }
+  });
+  const resumed = [];
+  extension.setSessionManager({
+    state: { workspaceId: 'ws', sessionId: null, title: null, status: 'active', turnId: null, updatedAt: '' },
+    async resume(sessionId) {
+      resumed.push(sessionId);
+      return { sessionId };
+    },
+    async list() {
+      return [];
+    },
+    async create() {
+      return { sessionId: 'sess-1' };
+    },
+    async pause() {
+      return { sessionId: 'sess-1' };
+    },
+    on() {
+      return { dispose() {} };
+    }
+  });
+  await state.commands.get('dsh.openChat')();
+  const serializer = state.panelSerializers.get('dsh.chatEditor');
+  const panel = {
+    viewType: 'dsh.chatEditor',
+    title: '',
+    webview: {
+      options: {},
+      html: '',
+      cspSource: 'vscode-resource:',
+      asWebviewUri: (uri) => uri,
+      postMessage: async () => true,
+      onDidReceiveMessage: () => ({ dispose() {} })
+    },
+    onDidDispose: () => ({ dispose() {} }),
+    dispose() {},
+    reveal() {}
+  };
+  await serializer.deserializeWebviewPanel(panel, { sessionId: 'sess-restored' });
+  await tick();
+  assert.deepEqual(resumed, ['sess-restored'], 'resume сохранённой сессии');
+});
+
+test('чат-панель: serializer до появления SessionManager откладывает resume', async () => {
+  const { fake, state } = createFakeVscode();
+  const extension = loadExtensionWithFakeVscode(fake);
+  extension.activate({
+    subscriptions: [],
+    extensionUri: { path: '/ext', fsPath: '/ext', toString: () => 'file:///ext' }
+  });
+  await state.commands.get('dsh.openChat')();
+  const serializer = state.panelSerializers.get('dsh.chatEditor');
+  const panel = {
+    viewType: 'dsh.chatEditor',
+    title: '',
+    webview: {
+      options: {},
+      html: '',
+      cspSource: 'vscode-resource:',
+      asWebviewUri: (uri) => uri,
+      postMessage: async () => true,
+      onDidReceiveMessage: () => ({ dispose() {} })
+    },
+    onDidDispose: () => ({ dispose() {} }),
+    dispose() {},
+    reveal() {}
+  };
+  await serializer.deserializeWebviewPanel(panel, { sessionId: 'sess-late' });
+  await tick();
+
+  const resumed = [];
+  extension.setSessionManager({
+    state: { workspaceId: 'ws', sessionId: null, title: null, status: 'active', turnId: null, updatedAt: '' },
+    async resume(sessionId) {
+      resumed.push(sessionId);
+      return { sessionId };
+    },
+    async list() {
+      return [];
+    },
+    async create() {
+      return { sessionId: 'sess-late' };
+    },
+    async pause() {
+      return { sessionId: 'sess-late' };
+    },
+    on() {
+      return { dispose() {} };
+    }
+  });
+  for (let i = 0; i < 20 && resumed.length === 0; i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.deepEqual(resumed, ['sess-late'], 'resume после появления manager');
+});
+
+test('большая панель получает boardOpen при showBoard', async () => {
+  const { mkdtemp, mkdir, rm } = await import('node:fs/promises');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const workspace = await mkdtemp(path.join(os.tmpdir(), 'dsh-board-panel-'));
+  await mkdir(path.join(workspace, '.kanban', 'tasks'), { recursive: true });
+  const globalState = new Map();
+  const { fake, state } = createFakeVscode({
+    settings: { 'dsh.kanban.enabled': true }
+  });
+  state.workspaceFolders = [{ name: 'panel', index: 0, uri: { fsPath: workspace } }];
+  const extension = loadExtensionWithFakeVscode(fake);
+  extension.activate({
+    subscriptions: [],
+    extensionUri: { path: '/ext', fsPath: '/ext', toString: () => 'file:///ext' },
+    globalState: {
+      get(key, fallback) {
+        return globalState.has(key) ? globalState.get(key) : fallback;
+      },
+      async update(key, value) {
+        globalState.set(key, value);
+      }
+    }
+  });
+  await state.commands.get('dsh.openChat')();
+  const panel = state.webviewPanels.at(-1);
+  assert.ok(panel, 'панель открыта');
+  const listener = panel.webview.listener;
+  if (typeof listener === 'function') {
+    await listener({ type: 'ready' });
+  }
+  await state.commands.get('dsh.showBoard')();
+  for (let i = 0; i < 20 && !(state.panelMessages ?? []).some((m) => m.type === 'boardOpen'); i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.ok(
+    (state.panelMessages ?? []).some((message) => message.type === 'boardOpen'),
+    'boardOpen доставлен в большую панель'
+  );
+  assert.equal(
+    globalState.get(`dsh.chat.panelTab:${workspace}`),
+    'board',
+    'activeTab=board сохранён'
+  );
+  await rm(workspace, { recursive: true, force: true });
+});
+
+test('ожидающая роль карточка получает наряд после подключения рантайма', async () => {
+  const { mkdtemp, mkdir, writeFile, readFile } = await import('node:fs/promises');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const workspace = await mkdtemp(path.join(os.tmpdir(), 'dsh-kanban-startup-'));
+  await mkdir(path.join(workspace, '.kanban', 'tasks'), { recursive: true });
+  await writeFile(
+    path.join(workspace, '.kanban', 'tasks', '007.md'),
+    '---\nid: "007"\ntitle: "Waiting"\nstatus: "testing"\nowner: "worker"\nupdated: 2026-11-23T10:00:00Z\n---\n'
+  );
+  await writeFile(
+    path.join(workspace, '.kanban', '.watcher-roles.json'),
+    JSON.stringify({ verifier: 'session-verifier', reviewer: 'session-reviewer' })
+  );
+  const { fake, state } = createFakeVscode({
+    settings: {
+      'dsh.executablePath': path.resolve('tests/fixtures/fake-acp-runtime.mjs'),
+      'dsh.profile': 'acp',
+      'dsh.workspace.graceMinutes': 0
+    }
+  });
+  state.workspaceFolders = [{ name: 'startup', index: 0, uri: { fsPath: workspace } }];
+  // Fake vscode findFiles должен видеть карточку.
+  fake.workspace.findFiles = async () => [
+    { fsPath: path.join(workspace, '.kanban', 'tasks', '007.md') }
+  ];
+  const extension = loadExtensionWithFakeVscode(fake);
+  extension.activate({
+    subscriptions: [],
+    extensionUri: { path: '/ext', fsPath: '/ext', toString: () => 'file:///ext' },
+    globalState: { get: () => undefined, update: async () => undefined }
+  });
+
+  const deadline = Date.now() + 8000;
+  let saved = null;
+  while (Date.now() < deadline) {
+    try {
+      saved = JSON.parse(
+        await readFile(path.join(workspace, '.kanban', '.watcher-state.json'), 'utf8')
+      );
+      if (Object.keys(saved).some((key) => key.startsWith('007:testing:'))) break;
+    } catch {
+      saved = null;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  assert.ok(saved, 'состояние диспетчера записано');
+  assert.ok(
+    Object.keys(saved).some((key) => key.startsWith('007:testing:')),
+    `ключ наряда testing: ${JSON.stringify(saved)}`
+  );
+  assert.ok(
+    state.output.some((line) => /dispatcher: нарядов 1/.test(line)),
+    'диспетчер сработал после подключения рантайма'
+  );
+  await extension.deactivate();
+});
+
+test('#040: Sessions — команды поиска и переключателя ролей сохраняют состояние', async () => {
+  const { fake, state } = createFakeVscode({
+    settings: { 'dsh.sessions.filter': 'mine' }
+  });
+  const workspaceState = new Map();
+  const extension = loadExtensionWithFakeVscode(fake);
+  extension.activate({
+    subscriptions: [],
+    extensionUri: { path: '/ext', fsPath: '/ext', toString: () => 'file:///ext' },
+    workspaceState: {
+      get(key, fallback) {
+        return workspaceState.has(key) ? workspaceState.get(key) : fallback;
+      },
+      async update(key, value) {
+        workspaceState.set(key, value);
+      }
+    }
+  });
+
+  assert.ok(state.commands.has('dsh.sessions.search'), 'команда поиска зарегистрирована');
+  assert.ok(
+    state.commands.has('dsh.sessions.toggleRoles'),
+    'переключатель сессий ролей зарегистрирован'
+  );
+
+  await state.commands.get('dsh.sessions.toggleRoles')();
+  await tick();
+  assert.equal(state.settings['dsh.sessions.filter'], 'all', 'роли показаны');
+
+  await state.commands.get('dsh.sessions.toggleRoles')();
+  await tick();
+  assert.equal(state.settings['dsh.sessions.filter'], 'mine', 'роли снова скрыты');
+
+  state.inputValue = 'worker';
+  await state.commands.get('dsh.sessions.search')();
+  await tick();
+  assert.equal(workspaceState.get('dsh.sessions.query'), 'worker', 'поиск запомнен');
+
+  state.inputValue = '';
+  await state.commands.get('dsh.sessions.search')();
+  await tick();
+  assert.equal(workspaceState.get('dsh.sessions.query'), '', 'пустой ввод сбрасывает поиск');
+
+  assert.ok(
+    state.executed.some(
+      (item) => item.id === 'setContext' && item.args[0] === 'dsh.sessions.filter'
+    ),
+    'контекст фильтра выставлен для меню'
+  );
+
+  await extension.deactivate();
+});
+
+test('sessions-панель: команда отдаёт DTO с активной сессией', async () => {
+  const { fake, state } = createFakeVscode();
+  const extension = loadExtensionWithFakeVscode(fake);
+  extension.activate({
+    subscriptions: [],
+    extensionUri: { path: '/ext', fsPath: '/ext', toString: () => 'file:///ext' },
+    globalState: { get: () => undefined, update: async () => undefined }
+  });
+  resolveChatView(state);
+  extension.setSessionManager({
+    state: { workspaceId: 'ws', sessionId: 'sess-1', title: null, status: 'active', turnId: null, updatedAt: '' },
+    async list() {
+      return [
+        { id: 'sess-1', workspaceId: 'ws', title: 'Первая', updatedAt: '2026-11-17T10:00:00Z' },
+        { id: 'sess-2', workspaceId: 'ws', title: 'Вторая', updatedAt: '2026-11-17T09:00:00Z' }
+      ];
+    },
+    async create() {
+      return { sessionId: 'sess-2' };
+    },
+    async resume() {
+      return { sessionId: 'sess-2' };
+    },
+    async pause() {
+      return { sessionId: 'sess-2' };
+    },
+    on() {
+      return { dispose() {} };
+    }
+  });
+
+  await state.commands.get('dsh.sessions.openPanel')();
+  await tick();
+  const message = state.webviewMessages.find((entry) => entry.type === 'sessionsOpen');
+  assert.ok(message, 'sessionsOpen отправлен');
+  assert.equal(message.group.sessions.length, 2);
+  assert.equal(message.group.activeId, 'sess-1');
+  assert.equal(message.group.sessions.find((s) => s.id === 'sess-1').active, true);
 });
