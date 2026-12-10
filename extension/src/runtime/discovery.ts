@@ -214,13 +214,18 @@ export async function discoverRuntime(
         };
       }
       attempts.push(`dsh.executablePath: ${explicit} не найден в PATH`);
-      return {
-        status: 'missing',
-        instructions: `DSH runtime не найден по dsh.executablePath: ${explicit}.\n${RUNTIME_INSTALL_INSTRUCTIONS}`,
-        attempts
-      };
+      if (explicit !== 'dsh') {
+        return {
+          status: 'missing',
+          instructions: `DSH runtime не найден по dsh.executablePath: ${explicit}.\n${RUNTIME_INSTALL_INSTRUCTIONS}`,
+          attempts
+        };
+      }
+      // Дефолт `dsh` — не договор: продолжаем к bundled/PATH/профилю/npx,
+      // как onboarding/detect.ts (#029); иначе профиль и npx недостижимы.
+      attempts.push('setting: dsh (дефолт) не найден — продолжаем поиск профиля/npx');
     }
-    if (await isFile(explicit)) {
+    if (looksLikePath && (await isFile(explicit))) {
       const version = await checkVersion('setting', explicit);
       if (
         version === undefined ||
@@ -242,13 +247,15 @@ export async function discoverRuntime(
         attempts
       };
     }
-    attempts.push(`dsh.executablePath: ${explicit} (не найден)`);
-    // Явный путь — договор: молча уходить на другой бинарь нельзя.
-    return {
-      status: 'missing',
-      instructions: `DSH runtime не найден по dsh.executablePath: ${explicit}.\n${RUNTIME_INSTALL_INSTRUCTIONS}`,
-      attempts
-    };
+    if (looksLikePath) {
+      attempts.push(`dsh.executablePath: ${explicit} (не найден)`);
+      // Явный путь — договор: молча уходить на другой бинарь нельзя.
+      return {
+        status: 'missing',
+        instructions: `DSH runtime не найден по dsh.executablePath: ${explicit}.\n${RUNTIME_INSTALL_INSTRUCTIONS}`,
+        attempts
+      };
+    }
   }
 
   const fromPath = await which('dsh');

@@ -114,7 +114,8 @@ test('голое имя в dsh.executablePath ищется через PATH (де
     isFile: async () => false,
     which: async () => null
   });
-  assert.equal(missing.status, 'missing');
+  assert.equal(missing.status, 'found');
+  assert.equal(missing.command.source, 'npx', 'дефолт dsh падает в npx');
 });
 
 test('#028: bundled раньше неявного setting=dsh и проверяет версию', async () => {
@@ -178,4 +179,28 @@ test('#028: несовместимый setting — ошибка с предло�
   assert.equal(result.status, 'missing');
   assert.match(result.instructions, /версию 0\.2\.0/);
   assert.match(result.instructions, /Укажите другой путь/);
+});
+
+test('#028: дефолтный dsh без PATH доходит до профиля', async () => {
+  const profile = path.join(HOME, '.dsh', 'profiles', 'acp', 'node_modules', '.bin', 'dsh');
+  const result = await discoverRuntime({
+    executablePath: 'dsh',
+    homeDirectory: HOME,
+    isFile: async (filePath) => filePath === profile,
+    which: async () => null
+  });
+  assert.equal(result.status, 'found');
+  assert.equal(result.command.source, 'profile');
+  assert.ok(result.attempts.some((line) => /дефолт/.test(line)));
+});
+
+test('#028: дефолтный dsh без PATH и профиля доходит до npx', async () => {
+  const result = await discoverRuntime({
+    executablePath: 'dsh',
+    homeDirectory: HOME,
+    isFile: async () => false,
+    which: async () => null
+  });
+  assert.equal(result.status, 'found');
+  assert.equal(result.command.source, 'npx');
 });
