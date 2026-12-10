@@ -869,6 +869,42 @@ test('remote: отсутствие dsh показывает инструкцию
   assert.equal(state.errors.length, 0, 'расширение не падает');
 });
 
+test('#029: смена dsh.executablePath применяется после retry без reload', async () => {
+  const fixture = path.resolve('tests/fixtures/fake-acp-runtime.mjs');
+  const workspace = await mkdtemp(path.join(os.tmpdir(), 'dsh-activation-sync-'));
+  const { fake, state } = createFakeVscode({
+    settings: { 'dsh.executablePath': '/nonexistent/dsh-binary-xyz' }
+  });
+  state.workspaceFolders = [{ name: 'ws', index: 0, uri: { fsPath: workspace } }];
+  const extension = loadExtensionWithFakeVscode(fake);
+  extension.activate({ subscriptions: [] });
+
+  const waitFor = async (predicate, label) => {
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline && !predicate()) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert.ok(predicate(), label);
+  };
+  try {
+    await waitFor(() => /failed/.test(state.statusBar.text), 'мост упал без рантайма');
+
+    state.settings['dsh.executablePath'] = fixture;
+    await state.commands.get('dsh.setupRuntime')();
+    await waitFor(
+      () => state.output.some((line) => line.includes('рантайм подключён')),
+      `мост поднялся с новым путём: ${state.statusBar.text}\n${state.output.slice(-15).join('\n')}`
+    );
+    assert.ok(
+      state.output.some((line) => line.includes('ACP: запуск') && line.includes(fixture)),
+      'новый executablePath применён после retry без reload'
+    );
+  } finally {
+    await extension.deactivate();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
 test('активация: форма восстанавливает последнюю выбранную модель из globalState', async () => {
   const { fake, state } = createFakeVscode({
     settings: { 'dsh.defaultModel': 'deepseek-chat', 'dsh.models': ['custom-model'] }

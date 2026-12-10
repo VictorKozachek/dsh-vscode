@@ -109,8 +109,6 @@ export function registerWorkspaceLifecycle(
   const graceMs = graceMsFromMinutes(configuration.get<number>('workspace.graceMinutes'));
   const sandboxMode = configuration.get<string>('sandboxMode');
   const approvalPolicy = configuration.get<string>('approvalPolicy');
-  const executablePath = configuration.get<string>('executablePath');
-  const profile = configuration.get<string>('profile') ?? 'acp';
   const defaultModel = configuration.get<string>('defaultModel');
   // #039: таймаут initialize больше не жёсткие 30 с; настройка проверяется
   // (0/мусор → дефолт 90 с), чтобы конфиг не превращал запуск в вечное ожидание.
@@ -123,6 +121,11 @@ export function registerWorkspaceLifecycle(
 
   const lifecycle: WorkspaceLifecycle = new WorkspaceLifecycle({
     createRuntime: async (folder) => {
+      // Настройки читаются при создании рантайма, а не при регистрации:
+      // «Указать путь»/Setup Runtime применяются после retry без reload.
+      const live = vscode.workspace.getConfiguration('dsh');
+      const executablePath = live.get<string>('executablePath');
+      const profile = live.get<string>('profile') ?? 'acp';
       const created = new DshWorkspaceRuntime({
         folder,
         memento: options.context.workspaceState as never,

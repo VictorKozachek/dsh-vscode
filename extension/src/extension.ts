@@ -1456,7 +1456,7 @@ function setupOnboarding(): OnboardingController {
     restartRuntime: async () => {
       // Выбор применён без reload: перезапускаем ACP-мост и статус-бар.
       await workspaceLifecycle?.retry();
-      updateStatusBar();
+      refreshStatusAfterRuntime();
     },
     openDocs: async () => {
       const readme = vscode.Uri.parse('https://github.com/deepseek-ai/deepseek-harness#readme');
@@ -1484,8 +1484,17 @@ async function runtimeVersion(command: string): Promise<string | undefined> {
   }
 }
 
+/** После retry не затираем running статусом idle из lifecycle. */
+function refreshStatusAfterRuntime(): void {
+  if (dshRuntime !== undefined) {
+    updateStatusBarRuntime(dshRuntime.state);
+  } else {
+    updateStatusBar();
+  }
+}
+
 /** Детект + онбординг + предложение добавить папку в приложение DSH. */
-async function runOnboarding(): Promise<void> {
+async function runOnboarding(forceRestart = false): Promise<void> {
   try {
     const state = await setupOnboarding().ensure();
     if (state.runtime !== null) {
@@ -1493,10 +1502,14 @@ async function runOnboarding(): Promise<void> {
       outputChannel?.appendLine(
         `онбординг: выбран ${state.runtime.source}: ${state.runtime.command} (версия ${version ?? '?'})`
       );
-      // `DSH: Setup Runtime`: рантайм появился, пока мост был failed.
-      if (dshRuntime?.state === 'failed') {
+      // `DSH: Setup Runtime`: рантайм появился/изменился, а мост failed или
+      // ещё не был подключён (failed до applyRuntimeHandle).
+      if (
+        dshRuntime?.state === 'failed' ||
+        (forceRestart && dshRuntime === undefined)
+      ) {
         await workspaceLifecycle?.retry();
-        updateStatusBar();
+        refreshStatusAfterRuntime();
         outputChannel?.appendLine('онбординг: ACP-мост перезапущен с новым рантаймом');
       }
     }
@@ -1551,7 +1564,7 @@ async function maybeSuggestAppWorkspace(state: {
 
 async function runCommand(command: CommandId): Promise<void> {
   if (command === COMMAND_IDS.setupRuntime) {
-    await runOnboarding();
+    await runOnboarding(true);
     const state = setupOnboarding().state;
     await vscode.window.showInformationMessage(
       state?.runtime === null || state?.runtime === undefined
