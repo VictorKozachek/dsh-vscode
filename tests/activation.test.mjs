@@ -468,6 +468,7 @@ test('активация: все команды каркаса зарегист�
     'dsh.revertLastEdit',
     'dsh.sessions.create',
     'dsh.sessions.delete',
+    'dsh.sessions.openPanel',
     'dsh.sessions.openTranscript',
     'dsh.sessions.refresh',
     'dsh.sessions.rename',
@@ -1508,4 +1509,44 @@ test('#040: Sessions — команды поиска и переключател
   );
 
   await extension.deactivate();
+});
+
+test('sessions-панель: команда отдаёт DTO с активной сессией', async () => {
+  const { fake, state } = createFakeVscode();
+  const extension = loadExtensionWithFakeVscode(fake);
+  extension.activate({
+    subscriptions: [],
+    extensionUri: { path: '/ext', fsPath: '/ext', toString: () => 'file:///ext' },
+    globalState: { get: () => undefined, update: async () => undefined }
+  });
+  resolveChatView(state);
+  extension.setSessionManager({
+    state: { workspaceId: 'ws', sessionId: 'sess-1', title: null, status: 'active', turnId: null, updatedAt: '' },
+    async list() {
+      return [
+        { id: 'sess-1', workspaceId: 'ws', title: 'Первая', updatedAt: '2026-11-17T10:00:00Z' },
+        { id: 'sess-2', workspaceId: 'ws', title: 'Вторая', updatedAt: '2026-11-17T09:00:00Z' }
+      ];
+    },
+    async create() {
+      return { sessionId: 'sess-2' };
+    },
+    async resume() {
+      return { sessionId: 'sess-2' };
+    },
+    async pause() {
+      return { sessionId: 'sess-2' };
+    },
+    on() {
+      return { dispose() {} };
+    }
+  });
+
+  await state.commands.get('dsh.sessions.openPanel')();
+  await tick();
+  const message = state.webviewMessages.find((entry) => entry.type === 'sessionsOpen');
+  assert.ok(message, 'sessionsOpen отправлен');
+  assert.equal(message.group.sessions.length, 2);
+  assert.equal(message.group.activeId, 'sess-1');
+  assert.equal(message.group.sessions.find((s) => s.id === 'sess-1').active, true);
 });

@@ -2,8 +2,9 @@ import { mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import * as vscode from 'vscode';
-import { PROTOCOL_VERSION } from '@dsh-vscode/protocol';
+import { PROTOCOL_VERSION, type DshSessionSummary } from '@dsh-vscode/protocol';
 import { ChatViewProvider } from './views/chatViewProvider';
+import { buildSessionsGroupDto } from './views/sessionsPanelData';
 import {
   notifySessionsManagerChanged,
   notifyStoredSessionsChanged,
@@ -11,7 +12,7 @@ import {
   registerSessionsView
 } from './views/sessionsView';
 import { SessionStore } from './sessions/store';
-import type { ChatPanelStateDto } from './views/chatHtml';
+import type { ChatPanelStateDto, SessionsGroupDto } from './views/chatHtml';
 import {
   ChatEditorController,
   CHAT_EDITOR_VIEW_TYPE,
@@ -90,7 +91,8 @@ export const COMMAND_IDS = {
   openRight: 'dsh.openRight',
   openChat: 'dsh.openChat',
   openBoard: 'dsh.kanban.openBoard',
-  showBoard: 'dsh.showBoard'
+  showBoard: 'dsh.showBoard',
+  openSessionsPanel: 'dsh.sessions.openPanel'
 } as const;
 
 export type CommandId = (typeof COMMAND_IDS)[keyof typeof COMMAND_IDS];
@@ -109,7 +111,8 @@ const COMMAND_TITLES: Readonly<Record<CommandId, string>> = {
   [COMMAND_IDS.openRight]: 'DSH: Открыть справа',
   [COMMAND_IDS.openChat]: 'DSH: Open Chat',
   [COMMAND_IDS.openBoard]: 'DSH: Открыть Kanban-доску',
-  [COMMAND_IDS.showBoard]: 'DSH: Показать доску'
+  [COMMAND_IDS.showBoard]: 'DSH: Показать доску',
+  [COMMAND_IDS.openSessionsPanel]: 'DSH: Open Sessions Panel'
 };
 
 let statusBarItem: vscode.StatusBarItem | undefined;
@@ -350,6 +353,40 @@ export function activate(context: vscode.ExtensionContext): void {
       cancel: () => {
         newSessionController?.cancel();
       }
+    },
+    sessions: {
+      select: async (id) => {
+        await sessionManager?.resume(id);
+        updateStatusBar();
+        await chatViewProvider?.postMessage({
+          type: 'sessionsOpen',
+          group: await buildSessionsGroup()
+        });
+      },
+      action: async (_id, action) => {
+        if (action === 'stop') {
+          await sessionManager?.pause();
+        } else if (action === 'rename') {
+          await vscode.window.showInformationMessage(
+            'DSH: переименование сессии появится вместе с методом рантайма.'
+          );
+        } else {
+          await vscode.window.showInformationMessage(
+            'DSH: удаление сессии недоступно в ACP-рантайме.'
+          );
+        }
+        await chatViewProvider?.postMessage({
+          type: 'sessionsOpen',
+          group: await buildSessionsGroup()
+        });
+      },
+      refresh: async () => {
+        await chatViewProvider?.postMessage({
+          type: 'sessionsOpen',
+          group: await buildSessionsGroup()
+        });
+      },
+      close: () => undefined
     },
     onViewDisposed: () => {
       boardVisible = false;
@@ -1219,7 +1256,56 @@ async function hasKanbanBoard(): Promise<boolean> {
   });
 }
 
+/**
+ * DTO списка сессий для webview-панели (#026): ACP `SessionManager` + сессии
+ * хранилища DSH (#025). Хранилище дополняет заголовки и даёт сессии, которых
+ * нет в ACP list; ошибка ACP не скрывает сохранённые сессии.
+ */
+async function buildSessionsGroup(): Promise<SessionsGroupDto> {
+  const folder = vscode.workspace.workspaceFolders?.[0];
+  const workspaceName = folder?.name ?? 'no workspace';
+  const workspacePath = folder?.uri?.fsPath;
+  const manager = sessionManager;
+  const activeId = manager?.state.sessionId ?? null;
+  let acpSessions: readonly DshSessionSummary[] = [];
+  let error: string | undefined;
+  if (manager === null) {
+    error = 'менеджер сессий не подключён: откройте воркспейс';
+  } else {
+    try {
+      acpSessions = await manager.list();
+    } catch (failure) {
+      error = failure instanceof Error ? failure.message : String(failure);
+    }
+  }
+  let storedSessions: readonly DshSessionSummary[] = [];
+  if (workspacePath !== undefined) {
+    try {
+      const stored = await sessionStore.list(workspacePath);
+      for (const warning of stored.warnings) {
+        outputChannel?.appendLine(`sessions: ${warning}`);
+      }
+      storedSessions = stored.sessions.map((session) => session.summary);
+    } catch (failure) {
+      outputChannel?.appendLine(
+        `sessions: не удалось прочитать хранилище: ${failure instanceof Error ? failure.message : String(failure)}`
+      );
+    }
+  }
+  return buildSessionsGroupDto({
+    workspaceName,
+    acpSessions,
+    storedSessions,
+    activeId,
+    ...(error === undefined ? {} : { error })
+  });
+}
+
 async function runCommand(command: CommandId): Promise<void> {
+  if (command === COMMAND_IDS.openSessionsPanel) {
+    await chatViewProvider?.postMessage({ type: 'sessionsOpen', group: await buildSessionsGroup() });
+    return;
+  }
   if (command === COMMAND_IDS.openRight) {
     await focusDsh(layoutPorts());
     await moveDshToRight(layoutPorts());

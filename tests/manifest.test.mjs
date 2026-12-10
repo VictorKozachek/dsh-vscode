@@ -38,6 +38,7 @@ const extraCommands = {
   'dsh.sessions.rename': 'DSH: Rename Session',
   'dsh.sessions.delete': 'DSH: Delete Session',
   'dsh.sessions.openTranscript': 'DSH: Open Transcript',
+  'dsh.sessions.openPanel': 'DSH: Open Sessions Panel',
   // #040: поиск и переключатель «сессии ролей».
   'dsh.sessions.search': 'DSH: Поиск сессий',
   'dsh.sessions.toggleRoles': 'DSH: Показать/Скрыть сессии ролей',

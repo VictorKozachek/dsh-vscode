@@ -204,6 +204,11 @@
         "title": "Показать/Скрыть сессии ролей",
         "category": "DSH",
         "icon": "$(eye)"
+      },
+      {
+        "command": "dsh.sessions.openPanel",
+        "title": "Open Sessions Panel",
+        "category": "DSH"
       }
     ],
     "configuration": {

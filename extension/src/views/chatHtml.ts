@@ -93,6 +93,23 @@ export interface ChatSessionDto {
   readonly historyState: 'replayed' | 'empty' | 'unavailable';
 }
 
+/** Сессия для панели (#026). */
+export interface SessionsRowDto {
+  readonly id: string;
+  readonly title: string;
+  readonly updatedAt: string;
+  readonly active: boolean;
+  readonly actions?: readonly ('rename' | 'stop' | 'delete')[];
+}
+
+/** Группа сессий для панели (#026). */
+export interface SessionsGroupDto {
+  readonly workspaceName: string;
+  readonly sessions: readonly SessionsRowDto[];
+  readonly activeId: string | null;
+  readonly error?: string;
+}
+
 /** Доска Kanban (#036). */
 export interface BoardCardDto {
   readonly id: string;
@@ -134,6 +151,10 @@ export type WebviewMessage =
   | { readonly kind: 'openNewSession' }
   | { readonly kind: 'retryChat' }
   | { readonly kind: 'settingsApply'; readonly values: Readonly<Record<string, unknown>> }
+  | { readonly kind: 'sessionsSelect'; readonly id: string }
+  | { readonly kind: 'sessionsAction'; readonly id: string; readonly action: 'rename' | 'stop' | 'delete' }
+  | { readonly kind: 'sessionsRefresh' }
+  | { readonly kind: 'sessionsClose' }
   | { readonly kind: 'boardRefresh' }
   | { readonly kind: 'boardInstall' }
   | { readonly kind: 'boardOpenCard'; readonly path: string }
@@ -159,6 +180,10 @@ export const WEBVIEW_MESSAGE_TYPES = [
   'openNewSession',
   'retryChat',
   'settingsApply',
+  'sessionsSelect',
+  'sessionsAction',
+  'sessionsRefresh',
+  'sessionsClose',
   'boardRefresh',
   'boardInstall',
   'boardOpenCard',
@@ -210,7 +235,8 @@ export const EXTENSION_MESSAGE_TYPES = [
   'chatSession',
   'composerDraft',
   'replaceFeed',
-  'settingsOpen'
+  'settingsOpen',
+  'sessionsOpen'
 ] as const;
 
 /** Сообщения extension → WebView. */
@@ -234,6 +260,7 @@ export type ExtensionMessage =
   | { readonly type: 'composerDraft'; readonly text: string }
   | { readonly type: 'replaceFeed'; readonly records: readonly FeedRecordDto[] }
   | { readonly type: 'settingsOpen'; readonly values: Readonly<Record<string, unknown>> }
+  | { readonly type: 'sessionsOpen'; readonly group: SessionsGroupDto }
   | { readonly type: 'boardOpen'; readonly data: BoardDataDto }
   | {
       readonly type: 'panelMode';
@@ -291,6 +318,24 @@ export function parseWebviewMessage(raw: unknown): WebviewMessage | null {
   }
   if (type === 'retryChat') {
     return { kind: 'retryChat' };
+  }
+  if (type === 'sessionsSelect') {
+    const id = typeof record['id'] === 'string' ? record['id'] : '';
+    return id === '' ? null : { kind: 'sessionsSelect', id };
+  }
+  if (type === 'sessionsAction') {
+    const id = typeof record['id'] === 'string' ? record['id'] : '';
+    const action = record['action'];
+    if (id === '' || (action !== 'rename' && action !== 'stop' && action !== 'delete')) {
+      return null;
+    }
+    return { kind: 'sessionsAction', id, action };
+  }
+  if (type === 'sessionsRefresh') {
+    return { kind: 'sessionsRefresh' };
+  }
+  if (type === 'sessionsClose') {
+    return { kind: 'sessionsClose' };
   }
   if (type === 'showBoard') {
     return { kind: 'showBoard' };
@@ -570,6 +615,10 @@ export class ChatSession {
       message.kind === 'openNewSession' ||
       message.kind === 'retryChat' ||
       message.kind === 'settingsApply' ||
+      message.kind === 'sessionsSelect' ||
+      message.kind === 'sessionsAction' ||
+      message.kind === 'sessionsRefresh' ||
+      message.kind === 'sessionsClose' ||
       message.kind === 'boardRefresh' ||
       message.kind === 'boardInstall' ||
       message.kind === 'boardOpenCard' ||
