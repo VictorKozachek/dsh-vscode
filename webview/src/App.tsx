@@ -6,6 +6,8 @@ import type { ApprovalDecisionKind } from './approvals/approvalModel';
 import { chatFeedReducer, initialChatFeedState } from './chat/reducer';
 import { NewSessionModal } from './newSession/NewSessionModal';
 import { SettingsScreen } from './context/SettingsScreen';
+import { SessionsPanel } from './sessions/SessionsPanel';
+import type { SessionsGroupDto } from './messages';
 import { Board } from './board/Board';
 import type { BoardDataDto } from './board/boardModel';
 import { DraftStore, switchSessionDraft } from './chat/drafts';
@@ -42,6 +44,7 @@ export function App(): ReactElement {
   const [draft, setDraft] = useState('');
   const [newSession, setNewSession] = useState<NewSessionFormDto | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [sessionsGroup, setSessionsGroup] = useState<SessionsGroupDto | null>(null);
   const [settingsValues, setSettingsValues] = useState<Readonly<Record<string, unknown>>>({});
   const [boardData, setBoardData] = useState<BoardDataDto | null>(null);
   const [editorMode, setEditorMode] = useState(false);
@@ -148,6 +151,10 @@ export function App(): ReactElement {
           setSettingsOpen(true);
           break;
         }
+        case 'sessionsOpen': {
+          setSessionsGroup(message.group);
+          break;
+        }
         case 'panelMode': {
           setEditorMode(message.editor);
           setBoardAvailable(message.boardAvailable);
@@ -156,6 +163,9 @@ export function App(): ReactElement {
         }
         case 'boardOpen': {
           setBoardData(message.data as never);
+          if (message.data.plugin.bannerHidden === true) {
+            setBoardPluginHidden(true);
+          }
           setBoardAvailable(true);
           setPanelTab('board');
           if (typeof localStorage !== 'undefined') {
@@ -255,6 +265,12 @@ export function App(): ReactElement {
 
   const stop = useCallback(() => {
     postToExtension({ type: 'stop' });
+  }, []);
+
+  /** Скрыть баннер плагина навсегда: host пишет workspaceState (#042). */
+  const hidePluginBanner = useCallback(() => {
+    setBoardPluginHidden(true);
+    postToExtension({ type: 'boardHidePlugin' });
   }, []);
 
   const submitNewSession = useCallback((values: NewSessionValuesDto) => {
@@ -358,7 +374,7 @@ export function App(): ReactElement {
             onOpenCard={(card) => postToExtension({ type: 'boardOpenCard', path: card.path })}
             onCreateBoard={() => postToExtension({ type: 'boardCreate' })}
             pluginBannerHidden={boardPluginHidden}
-            onHidePlugin={() => setBoardPluginHidden(true)}
+            onHidePlugin={hidePluginBanner}
           />
         )
       ) : (
@@ -409,6 +425,24 @@ export function App(): ReactElement {
         onCreateSession={openNewSession}
       />
         </>
+      )}
+      {sessionsGroup === null ? null : (
+        <div className="dsh-modal-backdrop" role="dialog" aria-label="Сессии DSH">
+          <div className="dsh-modal">
+            <SessionsPanel
+              group={sessionsGroup}
+              onSelect={(id) => postToExtension({ type: 'sessionsSelect', id })}
+              onAction={(id, action) =>
+                postToExtension({ type: 'sessionsAction', id, action })
+              }
+              onRefresh={() => postToExtension({ type: 'sessionsRefresh' })}
+              onClose={() => {
+                setSessionsGroup(null);
+                postToExtension({ type: 'sessionsClose' });
+              }}
+            />
+          </div>
+        </div>
       )}
       {!editorMode && boardData !== null ? (
         <div className="dsh-modal-backdrop" role="dialog" aria-label="Kanban">
@@ -471,7 +505,7 @@ export function App(): ReactElement {
                 }
                 onOpenDiff={(card) => postToExtension({ type: 'boardOpenDiff', path: card.path })}
                 pluginBannerHidden={boardPluginHidden}
-                onHidePlugin={() => setBoardPluginHidden(true)}
+                onHidePlugin={hidePluginBanner}
               />
             ) : (
               <p className="dsh-panel-tab__hint">

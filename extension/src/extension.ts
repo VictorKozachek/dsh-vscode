@@ -2,8 +2,9 @@ import { mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import * as vscode from 'vscode';
-import { PROTOCOL_VERSION } from '@dsh-vscode/protocol';
+import { PROTOCOL_VERSION, type DshSessionSummary } from '@dsh-vscode/protocol';
 import { ChatViewProvider } from './views/chatViewProvider';
+import { buildSessionsGroupDto } from './views/sessionsPanelData';
 import {
   notifySessionsManagerChanged,
   notifyStoredSessionsChanged,
@@ -13,7 +14,7 @@ import {
 } from './views/sessionsView';
 import { LiveSessionLog } from './sync/liveLog';
 import { SessionStore } from './sessions/store';
-import type { ChatPanelStateDto } from './views/chatHtml';
+import type { ChatPanelStateDto, SessionsGroupDto } from './views/chatHtml';
 import {
   ChatEditorController,
   CHAT_EDITOR_VIEW_TYPE,
@@ -43,7 +44,15 @@ import {
 import { buildContextInspector } from './views/contextInspector';
 import { registerKanban, type KanbanProvider, KANBAN_OPEN_COMMAND } from './views/kanbanView';
 import { groupKanbanCards, parseKanbanCard, KANBAN_COLUMNS } from './views/kanban';
-import { detectKanbanPlugin } from './views/kanbanPlugin';
+import {
+  cloneKanbanRepository,
+  detectKanbanPlugin,
+  DEFAULT_INSTALL_TIMEOUT_MS,
+  installKanbanPlugin,
+  KANBAN_PLUGIN_NAME,
+  resolveKanbanInstallPlan,
+  verifyKanbanPackageJson
+} from './views/kanbanPlugin';
 import { runCardAction } from './kanban/actions';
 import { selectCardFile } from './kanban/lookup';
 import { dispatchNotices } from './kanban/dispatcher';
@@ -70,8 +79,16 @@ import {
   translateWorkspacePath
 } from './workspace/remote';
 import { resolveWorkspace, type ResolvedWorkspace } from './workspace/resolver';
+import { detectEnvironment } from './onboarding/detect';
+import { OnboardingController } from './onboarding/onboardingController';
 import { discoverRuntime } from './runtime/discovery';
-import { AcpRuntime, type RuntimeState } from './runtime/acpRuntime';
+import {
+  AcpRuntime,
+  buildSpawnPlan,
+  isEnvNodeScript,
+  type RuntimeProgress,
+  type RuntimeState
+} from './runtime/acpRuntime';
 import { deliverToSession } from './kanban/delivery';
 
 /**
@@ -92,7 +109,9 @@ export const COMMAND_IDS = {
   openRight: 'dsh.openRight',
   openChat: 'dsh.openChat',
   openBoard: 'dsh.kanban.openBoard',
-  showBoard: 'dsh.showBoard'
+  showBoard: 'dsh.showBoard',
+  openSessionsPanel: 'dsh.sessions.openPanel',
+  setupRuntime: 'dsh.setupRuntime'
 } as const;
 
 export type CommandId = (typeof COMMAND_IDS)[keyof typeof COMMAND_IDS];
@@ -111,7 +130,9 @@ const COMMAND_TITLES: Readonly<Record<CommandId, string>> = {
   [COMMAND_IDS.openRight]: 'DSH: Открыть справа',
   [COMMAND_IDS.openChat]: 'DSH: Open Chat',
   [COMMAND_IDS.openBoard]: 'DSH: Открыть Kanban-доску',
-  [COMMAND_IDS.showBoard]: 'DSH: Показать доску'
+  [COMMAND_IDS.showBoard]: 'DSH: Показать доску',
+  [COMMAND_IDS.openSessionsPanel]: 'DSH: Open Sessions Panel',
+  [COMMAND_IDS.setupRuntime]: 'DSH: Setup Runtime'
 };
 
 let statusBarItem: vscode.StatusBarItem | undefined;
@@ -125,7 +146,14 @@ let chatViewProvider: ChatViewProvider | undefined;
 const sessionStore = new SessionStore();
 const liveMirrors = new Map<string, { log: LiveSessionLog; text: string }>();
 let chatEditor: ChatEditorController | undefined;
+const PINNED_DSH_VERSION = '0.2.2-rc.1';
+let globalStorageRuntimePath: string | undefined;
+let onboardingMemento: vscode.Memento | undefined;
 let kanbanProvider: KanbanProvider | undefined;
+/** Куда клонировать плагин (#042): globalStorageUri/plugins. */
+let kanbanPluginsDirectory: string | undefined;
+/** Баннер плагина скрыт пользователем навсегда (workspaceState, #042). */
+let kanbanBannerHidden = false;
 
 /**
  * DSH-рантайм воркспейса (#021). Создаётся при активации (без спавна) и
@@ -137,6 +165,11 @@ let dshRuntime: AcpRuntime | undefined;
 export function getDshRuntime(): AcpRuntime | undefined {
   return dshRuntime;
 }
+
+/** Последнее состояние ACP-рантайма (#039): failed не перетирается lifecycle. */
+let lastRuntimeState: RuntimeState | undefined;
+/** Диалог ошибки запуска показываем один раз на падение, а не на каждый переход. */
+let runtimeFailureShown = false;
 
 /**
  * Менеджер сессий появляется после подключения моста DSH и воркспейса (#011).
@@ -186,7 +219,15 @@ const SESSION_COMMANDS = new Set<string>([
 export function activate(context: vscode.ExtensionContext): void {
   outputChannel = vscode.window.createOutputChannel('DSH');
   const log = outputChannel;
+  const storageRoot =
+    context.globalStorageUri?.fsPath ??
+    path.join(process.env['HOME'] ?? process.env['USERPROFILE'] ?? '', '.dsh-vscode');
+  kanbanPluginsDirectory = path.join(storageRoot, 'plugins');
+  kanbanBannerHidden =
+    context.workspaceState?.get<boolean>('dsh.kanban.pluginBannerHidden') === true;
   context.subscriptions.push(log);
+  globalStorageRuntimePath = context.globalStorageUri?.fsPath;
+  onboardingMemento = context.globalState;
   log.appendLine(
     `DSH for VS Code активирован: protocol ${PROTOCOL_VERSION}, workspace ${workspaceName()}`
   );
@@ -276,8 +317,12 @@ export function activate(context: vscode.ExtensionContext): void {
     getModels: async () => {
       const configuration = vscode.workspace.getConfiguration('dsh');
       const configured = configuration.get<string[]>('models');
+      // #041: рантайм отдаёт свой список моделей (ACP configOptions) — он
+      // главнее статичной настройки; дефолт остаётся первым и всегда валиден.
+      const runtimeModels = activeRuntime?.availableModels ?? [];
       const models = [
         configuration.get<string>('defaultModel') ?? 'deepseek-chat',
+        ...runtimeModels,
         ...(Array.isArray(configured) ? configured : [])
       ];
       return [...new Set(models.filter((model) => typeof model === 'string' && model !== ''))];
@@ -331,6 +376,57 @@ export function activate(context: vscode.ExtensionContext): void {
     }
   });
 
+  const boardPorts = {
+    refresh: async () => {
+      await kanbanProvider?.refresh();
+      await postKanbanBoard();
+    },
+    install: async () => {
+      await installKanbanPluginFromBoard();
+    },
+    hidePlugin: async () => {
+      kanbanBannerHidden = true;
+      await context.workspaceState?.update('dsh.kanban.pluginBannerHidden', true);
+      await postKanbanBoard();
+    },
+    openCard: async (filePath: string) => {
+      await vscode.commands.executeCommand(KANBAN_OPEN_COMMAND, filePath);
+    },
+    create: async () => {
+      await vscode.window.showInformationMessage(
+        'Создайте доску: bin/task-new.sh "<название>" в корне git-репозитория.'
+      );
+    },
+    close: () => {
+      boardVisible = false;
+    },
+    action: async (id: string, action: 'promote' | 'backlog' | 'merge') => {
+      await runKanbanAction(id, action);
+    },
+    newTask: async () => {
+      const title = await vscode.window.showInputBox({
+        prompt: 'Название новой задачи',
+        placeHolder: 'Например: Панель сессий'
+      });
+      if (title !== undefined && title.trim() !== '') {
+        await runKanbanAction(undefined, 'newTask', title.trim());
+      }
+    },
+    openBranch: async (id: string, branch: string) => {
+      // git.openBranch в VS Code 1.147 нет — честно показываем имя ветки.
+      await vscode.window.showInformationMessage(
+        `#${id}: ветка ${branch === '' ? 'не создана' : branch}`
+      );
+    },
+    openDiff: async (filePath: string) => {
+      try {
+        await vscode.commands.executeCommand('git.openChange', vscode.Uri.file(filePath));
+      } catch {
+        await vscode.commands.executeCommand(KANBAN_OPEN_COMMAND, filePath);
+      }
+    }
+  };
+
   const chatView = new ChatViewProvider({
     extensionUri: context.extensionUri,
     state: () => currentPanelState(),
@@ -345,6 +441,40 @@ export function activate(context: vscode.ExtensionContext): void {
         newSessionController?.cancel();
       }
     },
+    sessions: {
+      select: async (id) => {
+        await sessionManager?.resume(id);
+        updateStatusBar();
+        await chatViewProvider?.postMessage({
+          type: 'sessionsOpen',
+          group: await buildSessionsGroup()
+        });
+      },
+      action: async (_id, action) => {
+        if (action === 'stop') {
+          await sessionManager?.pause();
+        } else if (action === 'rename') {
+          await vscode.window.showInformationMessage(
+            'DSH: переименование сессии появится вместе с методом рантайма.'
+          );
+        } else {
+          await vscode.window.showInformationMessage(
+            'DSH: удаление сессии недоступно в ACP-рантайме.'
+          );
+        }
+        await chatViewProvider?.postMessage({
+          type: 'sessionsOpen',
+          group: await buildSessionsGroup()
+        });
+      },
+      refresh: async () => {
+        await chatViewProvider?.postMessage({
+          type: 'sessionsOpen',
+          group: await buildSessionsGroup()
+        });
+      },
+      close: () => undefined
+    },
     onViewDisposed: () => {
       boardVisible = false;
     },
@@ -353,57 +483,7 @@ export function activate(context: vscode.ExtensionContext): void {
       void context.globalState?.update(chatTabKey(), tab);
       chatEditor?.setActiveTab(tab);
     },
-    board: {
-      refresh: async () => {
-        await kanbanProvider?.refresh();
-        await postKanbanBoard();
-      },
-      install: async () => {
-        const data = lastBoardData ?? (await buildKanbanBoardData());
-        await vscode.window.showInformationMessage(
-          `Установите плагин: ${data.plugin.installCommand}`
-        );
-      },
-      openCard: async (filePath: string) => {
-        await vscode.commands.executeCommand(KANBAN_OPEN_COMMAND, filePath);
-      },
-      create: async () => {
-        await vscode.window.showInformationMessage(
-          'Создайте доску: bin/task-new.sh "<название>" в корне git-репозитория.'
-        );
-      },
-      close: () => {
-        boardVisible = false;
-      },
-      action: async (id, action) => {
-        await runKanbanAction(id, action);
-      },
-      newTask: async () => {
-        const title = await vscode.window.showInputBox({
-          prompt: 'Название новой задачи',
-          placeHolder: 'Например: Панель сессий'
-        });
-        if (title !== undefined && title.trim() !== '') {
-          await runKanbanAction(undefined, 'newTask', title.trim());
-        }
-      },
-      openBranch: async (id, branch) => {
-        // git.openBranch в VS Code 1.147 нет — честно показываем имя ветки.
-        await vscode.window.showInformationMessage(
-          `#${id}: ветка ${branch === '' ? 'не создана' : branch}`
-        );
-      },
-      openDiff: async (filePath) => {
-        try {
-          await vscode.commands.executeCommand(
-            'git.openChange',
-            vscode.Uri.file(filePath)
-          );
-        } catch {
-          await vscode.commands.executeCommand(KANBAN_OPEN_COMMAND, filePath);
-        }
-      }
-    },
+    board: boardPorts,
     settings: {
       apply: async (values) => {
         const result = await applySettings(values);
@@ -438,6 +518,7 @@ export function activate(context: vscode.ExtensionContext): void {
       await postKanbanBoard();
     },
     isBoardAvailable: () => hasKanbanBoard(),
+    board: boardPorts,
     log: (line) => log.appendLine(line),
     echo: (text, locale) =>
       locale === 'ru' ? `Эхо: ${text}` : `Echo: ${text}`
@@ -490,6 +571,8 @@ export function activate(context: vscode.ExtensionContext): void {
       // dispose делает lifecycle.
       dshRuntime = undefined;
       activeRuntime = undefined;
+      lastRuntimeState = undefined;
+      runtimeFailureShown = false;
       contextInspector?.setPack(null);
       return;
     }
@@ -549,10 +632,21 @@ export function activate(context: vscode.ExtensionContext): void {
     createTerminalSession: createVscodeTerminalSession,
     collectDiagnostics: () => collectWorkspaceDiagnostics(),
     onStatus: (state) => updateStatusBar(state),
-    onRuntimeState: (state) => {
+    panelState: () => currentPanelState(),
+    onRuntimeState: (state, runtime) => {
       updateStatusBarRuntime(state);
       maybeWarnRemoteRuntime();
+      if (state === 'failed') {
+        void showRuntimeFailure(runtime).catch((error: unknown) => {
+          outputChannel?.appendLine(
+            `DSH: не удалось показать ошибку рантайма: ${error instanceof Error ? error.message : String(error)}`
+          );
+        });
+      } else if (state === 'running') {
+        runtimeFailureShown = false;
+      }
     },
+    onRuntimeProgress: (progress) => updateStatusBarProgress(progress),
     postMessage: async (message) => {
       const outgoing = message as ExtensionMessage;
       await chatView.postMessage(outgoing);
@@ -610,6 +704,7 @@ export function activate(context: vscode.ExtensionContext): void {
 
 
   void refreshWorkspaceIdentity();
+  void runOnboarding();
   const stopSessionStoreWatch = sessionStore.watch(
     () => {
       notifyStoredSessionsChanged();
@@ -632,6 +727,7 @@ export function activate(context: vscode.ExtensionContext): void {
       activeWorkspace = null;
       updateStatusBar();
       void refreshWorkspaceIdentity();
+      void runOnboarding();
       log.appendLine(`воркспейс сменился: ${workspaceName()}`);
     })
   );
@@ -654,9 +750,13 @@ function chatTabKey(): string {
 
 function currentPanelState(): Omit<ChatPanelStateDto, 'status'> {
   const configuration = vscode.workspace.getConfiguration('dsh');
+  const defaultModel = configuration.get<string>('defaultModel') ?? 'deepseek-chat';
+  // #041: шапка показывает модель активной сессии; дефолт настроек — только
+  // fallback, когда рантайм модель не сообщил (этот случай логирует #041).
+  const sessionModel = activeRuntime?.sessions.state.model ?? null;
   return {
     workspaceName: workspaceName(),
-    model: configuration.get<string>('defaultModel') ?? 'deepseek-chat',
+    model: sessionModel ?? defaultModel,
     sandboxMode: configuration.get<string>('sandboxMode') ?? 'workspace-write',
     locale: detectLocale()
   };
@@ -806,6 +906,14 @@ function updateStatusBar(state?: LifecycleState): void {
   if (statusBarItem === undefined) {
     return;
   }
+  // Ошибку запуска рантайма (#039) не перетираем переходом lifecycle в
+  // paused/teardown: пользователь должен видеть, что именно сломалось.
+  if (
+    lastRuntimeState === 'failed' &&
+    (state === 'paused' || state === 'teardown' || state === undefined)
+  ) {
+    return;
+  }
   const label = state === undefined ? 'idle' : LIFECYCLE_LABELS[state];
   statusBarItem.text = `DSH · ${workspaceName()} · ${label}`;
   statusBarItem.show();
@@ -819,6 +927,7 @@ function updateStatusBarRuntime(state: RuntimeState): void {
   if (statusBarItem === undefined) {
     return;
   }
+  lastRuntimeState = state;
   if (state === 'running') {
     const version = dshRuntime?.version ?? {};
     const parts = ['ready'];
@@ -829,10 +938,71 @@ function updateStatusBarRuntime(state: RuntimeState): void {
       parts.push(`ACP ${version.acp}`);
     }
     statusBarItem.text = `DSH · ${workspaceName()} · ${parts.join(' · ')}`;
+    statusBarItem.tooltip = 'DSH for VS Code';
+  } else if (state === 'failed') {
+    const diagnostics = dshRuntime?.diagnostics;
+    statusBarItem.text = `DSH · ${workspaceName()} · failed`;
+    statusBarItem.tooltip =
+      diagnostics?.message === undefined
+        ? 'DSH-рантайм не запустился (откройте лог DSH)'
+        : `DSH: ${diagnostics.message}`;
   } else {
     statusBarItem.text = `DSH · ${workspaceName()} · ${state}`;
   }
   statusBarItem.show();
+}
+
+/** Прогресс запуска (#039): «запуск рантайма…», «initialize N с из M». */
+function updateStatusBarProgress(progress: RuntimeProgress): void {
+  if (statusBarItem === undefined || progress.phase === 'ready') {
+    return;
+  }
+  statusBarItem.text = `DSH · ${workspaceName()} · ${progress.message}`;
+  statusBarItem.tooltip = `DSH: ${progress.message}`;
+  statusBarItem.show();
+}
+
+/**
+ * Понятная ошибка запуска (#039) с действиями: «Повторить», «Открыть лог»,
+ * «Указать путь». stderr и окружение уже в diagnostics/message рантайма.
+ */
+async function showRuntimeFailure(runtime?: DshWorkspaceRuntime): Promise<void> {
+  if (runtimeFailureShown) {
+    return;
+  }
+  runtimeFailureShown = true;
+  const diagnostics = runtime?.acpRuntime.diagnostics ?? dshRuntime?.diagnostics;
+  const message = diagnostics?.message ?? 'DSH-рантайм не запустился';
+  if (statusBarItem !== undefined) {
+    statusBarItem.tooltip = `DSH: ${message}`;
+  }
+  outputChannel?.appendLine(`DSH: ${message}`);
+  if (diagnostics?.stderrTail !== undefined && diagnostics.stderrTail.length > 0) {
+    outputChannel?.appendLine(`DSH stderr:\n${diagnostics.stderrTail.join('\n')}`);
+  }
+  outputChannel?.appendLine(
+    `DSH: cwd=${diagnostics?.cwd ?? '?'}; PATH=${diagnostics?.envPath ?? '?'}; initializeTimeoutMs=${String(diagnostics?.initializeTimeoutMs ?? '?')}`
+  );
+  const choice = await vscode.window.showErrorMessage(
+    `DSH: ${message}`,
+    'Повторить',
+    'Открыть лог',
+    'Указать путь'
+  );
+  if (choice === 'Повторить') {
+    runtimeFailureShown = false;
+    try {
+      await workspaceLifecycle?.retry();
+    } catch (error) {
+      outputChannel?.appendLine(
+        `DSH: повторный запуск не удался: ${error instanceof Error ? error.message : String(error)}`
+      );
+    }
+  } else if (choice === 'Открыть лог') {
+    outputChannel?.show(true);
+  } else if (choice === 'Указать путь') {
+    await vscode.commands.executeCommand('workbench.action.openSettings', 'dsh.executablePath');
+  }
 }
 
 /** Remote-версия #012: missing/old → инструкция вместо падения. */
@@ -1084,10 +1254,23 @@ async function buildKanbanBoardData(): Promise<BoardDataDto> {
     const match = grouped.find((column) => column.status === status);
     return { status, label: match?.label ?? status, cards: match?.cards ?? [] };
   });
-  const profile = vscode.workspace.getConfiguration('dsh').get<string>('profile') ?? 'acp';
+  const configuration = vscode.workspace.getConfiguration('dsh');
+  const profile = configuration.get<string>('profile') ?? 'acp';
+  const homeDirectory = process.env['HOME'] ?? process.env['USERPROFILE'] ?? '';
+  const pluginPath = configuration.get<string>('kanban.pluginPath') ?? '';
+  const pluginPackage = configuration.get<string>('kanban.pluginPackage') ?? '';
+  const plan = resolveKanbanInstallPlan({
+    profile,
+    homeDirectory,
+    pluginPath,
+    pluginPackage,
+    pluginsDirectory: kanbanPluginsDirectoryPath()
+  });
+  const installTarget = plan.kind === 'ready' ? plan.plan.target : '<путь к dsh-kanban>';
   const plugin = await detectKanbanPlugin({
-    homeDirectory: process.env['HOME'] ?? process.env['USERPROFILE'] ?? '',
-    profile
+    homeDirectory,
+    profile,
+    installTarget
   });
   return {
     columns: columns.map((column) => ({
@@ -1104,9 +1287,243 @@ async function buildKanbanBoardData(): Promise<BoardDataDto> {
         path: card.path
       }))
     })),
-    plugin,
+    plugin: {
+      ...plugin,
+      bannerHidden: kanbanBannerHidden,
+      ...(plan.kind === 'ready' ? { source: plan.plan.label } : {})
+    },
     empty: columns.every((column) => column.cards.length === 0)
   };
+}
+
+/** Каталог для GitHub-клонов плагина (#042). */
+function kanbanPluginsDirectoryPath(): string {
+  return (
+    kanbanPluginsDirectory ??
+    path.join(
+      process.env['HOME'] ?? process.env['USERPROFILE'] ?? '',
+      '.dsh-vscode',
+      'plugins'
+    )
+  );
+}
+
+/** Вывод установки построчно в `Output → DSH`. */
+function appendKanbanInstallOutput(chunk: string): void {
+  for (const line of chunk.split(/\r?\n/)) {
+    if (line.trim() !== '') {
+      outputChannel?.appendLine(`kanban: ${line}`);
+    }
+  }
+}
+
+/** `git remote get-url origin` для проверки владельца локального плагина. */
+async function gitRemoteOf(directory: string): Promise<string | undefined> {
+  try {
+    const { stdout } = await promisify(execFile)(
+      'git',
+      ['-C', directory, 'remote', 'get-url', 'origin'],
+      { timeout: 5000 }
+    );
+    const remote = stdout.trim();
+    return remote === '' ? undefined : remote;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Проверка package.json локального плагина перед установкой (#042). */
+async function verifyLocalKanbanPlugin(packageDir: string): Promise<string | undefined> {
+  try {
+    const raw = await readFile(path.join(packageDir, 'package.json'), 'utf8');
+    const gitRemote = await gitRemoteOf(packageDir);
+    const verification = verifyKanbanPackageJson(raw, {
+      ...(gitRemote === undefined ? {} : { gitRemote })
+    });
+    if (!verification.ok) {
+      return verification.reason ?? 'package.json не прошёл проверку';
+    }
+    if (verification.reason !== undefined) {
+      outputChannel?.appendLine(`kanban: ${verification.reason}`);
+    }
+    return undefined;
+  } catch (error) {
+    return `не найден package.json в ${packageDir}: ${error instanceof Error ? error.message : String(error)}`;
+  }
+}
+
+/** Диалог ошибки установки: текст ошибки + «Копировать команду»/«Открыть лог». */
+async function showKanbanInstallError(
+  message: string,
+  command?: string | undefined
+): Promise<void> {
+  outputChannel?.appendLine(`kanban: ${message}`);
+  const actions = command === undefined ? ['Открыть лог'] : ['Копировать команду', 'Открыть лог'];
+  const choice = await vscode.window.showErrorMessage(
+    `DSH Kanban: ${message}`,
+    ...actions
+  );
+  if (choice === 'Копировать команду' && command !== undefined) {
+    try {
+      await vscode.env.clipboard.writeText(command);
+    } catch (error) {
+      outputChannel?.appendLine(
+        `kanban: не удалось скопировать команду: ${error instanceof Error ? error.message : String(error)}`
+      );
+    }
+  } else if (choice === 'Открыть лог') {
+    outputChannel?.show(true);
+  }
+}
+
+/**
+ * «Установить» в баннере (#042): реальная установка `dsh plugin add`.
+ * Источник — локальный путь (dsh.kanban.pluginPath), опубликованный пакет
+ * (dsh.kanban.pluginPackage) или клон нашего GitHub в globalStorage.
+ */
+async function installKanbanPluginFromBoard(): Promise<void> {
+  const configuration = vscode.workspace.getConfiguration('dsh');
+  const profile = configuration.get<string>('profile') ?? 'acp';
+  const homeDirectory = process.env['HOME'] ?? process.env['USERPROFILE'] ?? '';
+  const planResult = resolveKanbanInstallPlan({
+    profile,
+    homeDirectory,
+    pluginPath: configuration.get<string>('kanban.pluginPath') ?? '',
+    pluginPackage: configuration.get<string>('kanban.pluginPackage') ?? '',
+    pluginsDirectory: kanbanPluginsDirectoryPath()
+  });
+  if (planResult.kind === 'error') {
+    await showKanbanInstallError(planResult.message, planResult.command);
+    return;
+  }
+  const plan = planResult.plan;
+  if (plan.needsClone === true && plan.packageDir !== undefined) {
+    const choice = await vscode.window.showInformationMessage(
+      `Плагин ${KANBAN_PLUGIN_NAME} ещё не опубликован в npm: пакет с таким именем — чужой. ` +
+        'Склонировать наш GitHub-репозиторий и установить его?',
+      { modal: true },
+      'Склонировать и установить',
+      'Указать путь',
+      'Отмена'
+    );
+    if (choice === 'Указать путь') {
+      await vscode.commands.executeCommand(
+        'workbench.action.openSettings',
+        'dsh.kanban.pluginPath'
+      );
+      return;
+    }
+    if (choice !== 'Склонировать и установить') {
+      return;
+    }
+    const cloneRoot = path.dirname(plan.packageDir);
+    const cloned = await vscode.window.withProgress(
+      {
+        location: vscode.ProgressLocation.Notification,
+        title: `Клонирование ${KANBAN_PLUGIN_NAME}`,
+        cancellable: false
+      },
+      async (progress) => {
+        progress.report({ message: 'git clone с GitHub…' });
+        return await cloneKanbanRepository({
+          cloneRoot,
+          env: process.env,
+          timeoutMs: DEFAULT_INSTALL_TIMEOUT_MS,
+          onOutput: appendKanbanInstallOutput
+        });
+      }
+    );
+    if (!cloned.ok) {
+      await showKanbanInstallError(
+        `не удалось склонировать ${KANBAN_PLUGIN_NAME}: ${cloned.error ?? 'см. Output → DSH'}`
+      );
+      return;
+    }
+    appendKanbanInstallOutput(`${cloned.output}\n`);
+  }
+
+  if (plan.packageDir !== undefined) {
+    const problem = await verifyLocalKanbanPlugin(plan.packageDir);
+    if (problem !== undefined) {
+      await showKanbanInstallError(problem, plan.command);
+      return;
+    }
+  }
+
+  const discovery = await discoverRuntime({
+    ...(configuration.get<string>('executablePath') === undefined
+      ? {}
+      : { executablePath: configuration.get<string>('executablePath') }),
+    profile,
+    homeDirectory,
+    allowNpxFallback: true
+  });
+  if (discovery.status === 'missing' || discovery.command === undefined) {
+    await showKanbanInstallError(discovery.instructions, plan.command);
+    return;
+  }
+  // Запуск из extension host: та же логика, что у ACP-рантайма — Electron
+  // может запускать env-node скрипт как Node с ELECTRON_RUN_AS_NODE=1.
+  const command = discovery.command.command;
+  const isScript = command === 'npx' ? false : /\.[cm]?js$/i.test(command);
+  const envNode = isScript ? false : await isEnvNodeScript(command);
+  const spawnPlan = buildSpawnPlan({
+    command,
+    args: [],
+    baseEnv: process.env,
+    execPath: process.execPath,
+    electron: process.versions['electron'] !== undefined,
+    isScript,
+    envNode
+  });
+  const executable = spawnPlan.executable;
+  const prefixArgs = [
+    ...spawnPlan.args,
+    ...(discovery.command.source === 'npx' ? ['--yes', '@deepseek-ai/dsh'] : [])
+  ];
+  const workspaceRoot = vscode.workspace.workspaceFolders?.[0]?.uri?.fsPath ?? process.cwd();
+  const result = await vscode.window.withProgress(
+    {
+      location: vscode.ProgressLocation.Notification,
+      title: `Установка ${KANBAN_PLUGIN_NAME}`,
+      cancellable: false
+    },
+    async (progress) => {
+      progress.report({ message: `${plan.label}: ${plan.target}` });
+      outputChannel?.appendLine(
+        `kanban: установка (${plan.label}): ${plan.target}; профиль ${profile}`
+      );
+      return await installKanbanPlugin({
+        profile,
+        target: plan.target,
+        executable,
+        prefixArgs,
+        env: spawnPlan.env,
+        timeoutMs: DEFAULT_INSTALL_TIMEOUT_MS,
+        cwd: workspaceRoot,
+        onOutput: appendKanbanInstallOutput
+      });
+    }
+  );
+
+  if (!result.ok) {
+    const reason = result.timedOut
+      ? `установка прервана по таймауту ${String(DEFAULT_INSTALL_TIMEOUT_MS / 1000)} с`
+      : `не удалось установить ${KANBAN_PLUGIN_NAME}: ${result.error ?? 'см. Output → DSH'}`;
+    await showKanbanInstallError(reason, plan.command);
+    return;
+  }
+
+  outputChannel?.appendLine(`kanban: плагин установлен (${plan.label})`);
+  await postKanbanBoard();
+  const answer = await vscode.window.showInformationMessage(
+    `Плагин ${KANBAN_PLUGIN_NAME} установлен в профиль ${profile}. ` +
+      'Перезагрузите окно, чтобы рантайм подхватил бандл.',
+    'Перезагрузить окно'
+  );
+  if (answer === 'Перезагрузить окно') {
+    await vscode.commands.executeCommand('workbench.action.reloadWindow');
+  }
 }
 
 async function postKanbanBoard(): Promise<void> {
@@ -1186,7 +1603,316 @@ async function pollLiveMirrors(): Promise<void> {
   }
 }
 
+/**
+ * DTO списка сессий для webview-панели (#026): ACP `SessionManager` + сессии
+ * хранилища DSH (#025). Хранилище дополняет заголовки и даёт сессии, которых
+ * нет в ACP list; ошибка ACP не скрывает сохранённые сессии.
+ */
+async function buildSessionsGroup(): Promise<SessionsGroupDto> {
+  const folder = vscode.workspace.workspaceFolders?.[0];
+  const workspaceName = folder?.name ?? 'no workspace';
+  const workspacePath = folder?.uri?.fsPath;
+  const manager = sessionManager;
+  const activeId = manager?.state.sessionId ?? null;
+  let acpSessions: readonly DshSessionSummary[] = [];
+  let error: string | undefined;
+  if (manager === null) {
+    error = 'менеджер сессий не подключён: откройте воркспейс';
+  } else {
+    try {
+      acpSessions = await manager.list();
+    } catch (failure) {
+      error = failure instanceof Error ? failure.message : String(failure);
+    }
+  }
+  let storedSessions: readonly DshSessionSummary[] = [];
+  if (workspacePath !== undefined) {
+    try {
+      const stored = await sessionStore.list(workspacePath);
+      for (const warning of stored.warnings) {
+        outputChannel?.appendLine(`sessions: ${warning}`);
+      }
+      storedSessions = stored.sessions.map((session) => session.summary);
+    } catch (failure) {
+      outputChannel?.appendLine(
+        `sessions: не удалось прочитать хранилище: ${failure instanceof Error ? failure.message : String(failure)}`
+      );
+    }
+  }
+  return buildSessionsGroupDto({
+    workspaceName,
+    acpSessions,
+    storedSessions,
+    activeId,
+    ...(error === undefined ? {} : { error })
+  });
+}
+
+function isExecutableFile(filePath: string): Promise<boolean> {
+  return stat(filePath)
+    .then((stats) => stats.isFile())
+    .catch(() => false);
+}
+
+async function appInstalled(): Promise<boolean> {
+  const candidates = [
+    '/Applications/DeepSeek Harness.app',
+    '/Applications/DSH.app',
+    process.env['LOCALAPPDATA'] === undefined
+      ? ''
+      : `${process.env['LOCALAPPDATA']}/Programs/DeepSeek Harness/DSH.exe`,
+    '/opt/deepseek-harness/dsh'
+  ].filter((candidate) => candidate !== '');
+  for (const candidate of candidates) {
+    const exists = await stat(candidate).then(
+      () => true,
+      () => false
+    );
+    if (exists) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Воркспейсы из реестра приложения DSH (`~/.dsh/workspaces/*.json`). */
+async function appWorkspaces(): Promise<string[]> {
+  const directory = path.join(
+    process.env['HOME'] ?? process.env['USERPROFILE'] ?? '',
+    '.dsh',
+    'workspaces'
+  );
+  try {
+    const entries = await readdir(directory);
+    const workspaces: string[] = [];
+    for (const entry of entries) {
+      if (!entry.endsWith('.json')) {
+        continue;
+      }
+      try {
+        const parsed = JSON.parse(await readFile(path.join(directory, entry), 'utf8')) as {
+          path?: unknown;
+        };
+        if (typeof parsed.path === 'string' && parsed.path.trim() !== '') {
+          workspaces.push(parsed.path);
+        }
+      } catch {
+        // битый файл реестра не должен ломать онбординг
+      }
+    }
+    return workspaces;
+  } catch {
+    return [];
+  }
+}
+
+/** Приложение DSH: установлено и какие папки уже знает. */
+async function appEnvironment(): Promise<{
+  installed: boolean;
+  workspaces: readonly string[];
+}> {
+  const installed = await appInstalled();
+  return { installed, workspaces: installed ? await appWorkspaces() : [] };
+}
+
+async function whichDsh(): Promise<string | null> {
+  const { execFile } = await import('node:child_process');
+  const { promisify } = await import('node:util');
+  try {
+    const { stdout } = await promisify(execFile)('which', ['dsh']);
+    const value = stdout.trim();
+    return value === '' ? null : value;
+  } catch {
+    return null;
+  }
+}
+
+let onboarding: OnboardingController | undefined;
+
+function setupOnboarding(): OnboardingController {
+  onboarding ??= new OnboardingController({
+    detect: async () =>
+      detectEnvironment({
+        settingPath: vscode.workspace.getConfiguration('dsh').get<string>('executablePath'),
+        bundledPath:
+          globalStorageRuntimePath === undefined
+            ? undefined
+            : `${globalStorageRuntimePath}/runtime/bin/dsh`,
+        profile: vscode.workspace.getConfiguration('dsh').get<string>('profile') ?? 'acp',
+        pinnedVersion: PINNED_DSH_VERSION,
+        homeDirectory: process.env['HOME'] ?? process.env['USERPROFILE'] ?? '',
+        workspacePath: vscode.workspace.workspaceFolders?.[0]?.uri?.fsPath ?? '',
+        isFile: isExecutableFile,
+        which: whichDsh,
+        app: await appEnvironment()
+      }),
+    ui: {
+      ask: async (state) => {
+        const answer = await vscode.window.showInformationMessage(
+          `DSH runtime не найден (${state.scenario}). Установить закреплённую версию ${PINNED_DSH_VERSION} (≈120 МБ)?`,
+          'Установить рантайм',
+          'Указать путь',
+          'Документация',
+          'Повторить'
+        );
+        switch (answer) {
+          case 'Установить рантайм':
+            return 'install';
+          case 'Указать путь':
+            return 'path';
+          case 'Документация':
+            return 'docs';
+          case 'Повторить':
+            return 'retry';
+          default:
+            return 'dismiss';
+        }
+      },
+      askPath: async () =>
+        vscode.window.showInputBox({
+          prompt: 'Путь к исполняемому файлу dsh',
+          value: vscode.workspace.getConfiguration('dsh').get<string>('executablePath') ?? ''
+        }),
+      showProgress: (message) => outputChannel?.appendLine(message),
+      showError: (message) => {
+        void vscode.window.showErrorMessage(message);
+      },
+      showInfo: (message) => {
+        void vscode.window.showInformationMessage(message);
+      }
+    },
+    installRuntime: async () => {
+      throw new Error('автоустановка рантайма появится в задаче #028');
+    },
+    saveExecutablePath: async (value) => {
+      await vscode.workspace
+        .getConfiguration('dsh')
+        .update('executablePath', value, vscode.ConfigurationTarget.Global);
+    },
+    restartRuntime: async () => {
+      // Выбор применён без reload: перезапускаем ACP-мост и статус-бар.
+      await workspaceLifecycle?.retry();
+      refreshStatusAfterRuntime();
+    },
+    openDocs: async () => {
+      const readme = vscode.Uri.parse('https://github.com/deepseek-ai/deepseek-harness#readme');
+      if (typeof vscode.env?.openExternal === 'function') {
+        await vscode.env.openExternal(readme);
+      }
+    },
+    log: (line) => outputChannel?.appendLine(line)
+  });
+  return onboarding;
+}
+
+/** Версия выбранного рантайма для диагностики (§16). */
+async function runtimeVersion(command: string): Promise<string | undefined> {
+  const { execFile } = await import('node:child_process');
+  const { promisify } = await import('node:util');
+  try {
+    const { stdout } = await promisify(execFile)(command, ['--version'], {
+      timeout: 5000
+    });
+    const version = stdout.trim().split(/\r?\n/).at(-1)?.trim();
+    return version === '' ? undefined : version;
+  } catch {
+    return undefined;
+  }
+}
+
+/** После retry не затираем running статусом idle из lifecycle. */
+function refreshStatusAfterRuntime(): void {
+  if (dshRuntime !== undefined) {
+    updateStatusBarRuntime(dshRuntime.state);
+  } else {
+    updateStatusBar();
+  }
+}
+
+/** Детект + онбординг + предложение добавить папку в приложение DSH. */
+async function runOnboarding(forceRestart = false): Promise<void> {
+  try {
+    const state = await setupOnboarding().ensure();
+    if (state.runtime !== null) {
+      const version = await runtimeVersion(state.runtime.command);
+      outputChannel?.appendLine(
+        `онбординг: выбран ${state.runtime.source}: ${state.runtime.command} (версия ${version ?? '?'})`
+      );
+      // `DSH: Setup Runtime`: рантайм появился/изменился, а мост failed или
+      // ещё не был подключён (failed до applyRuntimeHandle).
+      if (
+        dshRuntime?.state === 'failed' ||
+        (forceRestart && dshRuntime === undefined)
+      ) {
+        await workspaceLifecycle?.retry();
+        refreshStatusAfterRuntime();
+        outputChannel?.appendLine('онбординг: ACP-мост перезапущен с новым рантаймом');
+      }
+    }
+    await maybeSuggestAppWorkspace(state);
+  } catch (error) {
+    outputChannel?.appendLine(
+      `онбординг: ошибка — ${error instanceof Error ? error.message : String(error)}`
+    );
+  }
+}
+
+/** `app`-сценарий: приложение знает не эту папку — предложить выбор один раз. */
+async function maybeSuggestAppWorkspace(state: {
+  readonly appInstalled: boolean;
+  readonly appWorkspace: boolean;
+}): Promise<void> {
+  if (!state.appInstalled || state.appWorkspace) {
+    return;
+  }
+  if ((await onboardingMemento?.get<boolean>('dsh.onboarding.appWorkspaceHandled')) === true) {
+    return;
+  }
+  const folder = vscode.workspace.workspaceFolders?.[0]?.uri?.fsPath;
+  const answer = await vscode.window.showInformationMessage(
+    'Приложение DSH установлено, но эта папка не в его воркспейсах.',
+    'Добавить как воркспейс DSH',
+    'Работать отдельно'
+  );
+  if (answer === undefined) {
+    return;
+  }
+  await onboardingMemento?.update('dsh.onboarding.appWorkspaceHandled', true);
+  if (answer === 'Добавить как воркспейс DSH' && folder !== undefined) {
+    const { execFile } = await import('node:child_process');
+    const { promisify } = await import('node:util');
+    try {
+      if (process.platform === 'darwin') {
+        await promisify(execFile)('open', ['-a', 'DeepSeek Harness', folder]);
+      } else {
+        await vscode.env.openExternal(vscode.Uri.file(folder));
+      }
+      outputChannel?.appendLine(`онбординг: папка ${folder} открыта в приложении DSH`);
+    } catch (error) {
+      outputChannel?.appendLine(
+        `онбординг: не удалось открыть папку в DSH — ${error instanceof Error ? error.message : String(error)}`
+      );
+    }
+  } else {
+    outputChannel?.appendLine('онбординг: выбран standalone-режим для этой папки');
+  }
+}
+
 async function runCommand(command: CommandId): Promise<void> {
+  if (command === COMMAND_IDS.setupRuntime) {
+    await runOnboarding(true);
+    const state = setupOnboarding().state;
+    await vscode.window.showInformationMessage(
+      state?.runtime === null || state?.runtime === undefined
+        ? `DSH: рантайм не найден (${state?.scenario ?? 'missing'}).`
+        : `DSH: выбран рантайм ${state.runtime.source}: ${state.runtime.command}`
+    );
+    return;
+  }
+  if (command === COMMAND_IDS.openSessionsPanel) {
+    await chatViewProvider?.postMessage({ type: 'sessionsOpen', group: await buildSessionsGroup() });
+    return;
+  }
   if (command === COMMAND_IDS.openRight) {
     await focusDsh(layoutPorts());
     await moveDshToRight(layoutPorts());

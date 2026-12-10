@@ -20,6 +20,7 @@ import type {
   ApprovalDispatchPort,
   ChatSessionDispatchPort,
   NewSessionDispatchPort,
+  SessionsDispatchPort,
   SettingsDispatchPort,
   BoardDispatchPort
 } from './chatDispatch';
@@ -57,6 +58,8 @@ export interface ChatViewProviderOptions {
   readonly chatSession?: ChatSessionDispatchPort | undefined;
   /** Экран настроек dsh.* (#013). */
   readonly settings?: SettingsDispatchPort | undefined;
+  /** Панель сессий (#026). */
+  readonly sessions?: SessionsDispatchPort | undefined;
   /** Доска Kanban (#036). */
   readonly board?: BoardDispatchPort | undefined;
   /** Панель закрыта — сбросить host-флаги вроде boardVisible (#036). */
@@ -239,6 +242,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
       approvals: this.#approvals,
       chatSession: this.#chatSession,
       settings: this.#options.settings,
+      sessions: this.#options.sessions,
       board: this.#options.board,
       onShowBoard: this.#options.onShowBoard,
       onPanelTab: this.#options.onPanelTab

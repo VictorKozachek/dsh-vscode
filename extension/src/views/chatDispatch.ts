@@ -37,6 +37,14 @@ export interface ApprovalDispatchPort {
   showDiff(id: string): boolean;
 }
 
+/** Порт панели сессий (#026). */
+export interface SessionsDispatchPort {
+  select(id: string): Promise<void> | void;
+  action(id: string, action: 'rename' | 'stop' | 'delete'): Promise<void> | void;
+  refresh(): Promise<void> | void;
+  close(): void;
+}
+
 /** Порт экрана настроек (#013). */
 export interface SettingsDispatchPort {
   apply(values: Readonly<Record<string, unknown>>): Promise<void> | void;
@@ -54,6 +62,8 @@ export interface ChatSessionDispatchPort {
 export interface BoardDispatchPort {
   refresh(): Promise<void> | void;
   install(): Promise<void> | void;
+  /** Скрыть баннер плагина навсегда для воркспейса (#042). */
+  hidePlugin(): Promise<void> | void;
   openCard(filePath: string): Promise<void> | void;
   create(): Promise<void> | void;
   close(): Promise<void> | void;
@@ -78,6 +88,8 @@ export interface ChatDispatchOptions {
   readonly chatSession?: ChatSessionDispatchPort | undefined;
   /** Экран настроек dsh.* (#013). */
   readonly settings?: SettingsDispatchPort | undefined;
+  /** Панель сессий (#026). */
+  readonly sessions?: SessionsDispatchPort | undefined;
   /** Доска Kanban (#036). */
   readonly board?: BoardDispatchPort | undefined;
   readonly onShowBoard?: (() => Promise<void> | void) | undefined;
@@ -135,6 +147,22 @@ export async function dispatchWebviewMessage(
     options.chatSession?.retryChat();
     return;
   }
+  if (message.kind === 'sessionsSelect') {
+    await options.sessions?.select(message.id);
+    return;
+  }
+  if (message.kind === 'sessionsAction') {
+    await options.sessions?.action(message.id, message.action);
+    return;
+  }
+  if (message.kind === 'sessionsRefresh') {
+    await options.sessions?.refresh();
+    return;
+  }
+  if (message.kind === 'sessionsClose') {
+    options.sessions?.close();
+    return;
+  }
   if (message.kind === 'showBoard') {
     await options.onShowBoard?.();
     return;
@@ -153,6 +181,10 @@ export async function dispatchWebviewMessage(
   }
   if (message.kind === 'boardInstall') {
     await options.board?.install();
+    return;
+  }
+  if (message.kind === 'boardHidePlugin') {
+    await options.board?.hidePlugin();
     return;
   }
   if (message.kind === 'boardOpenCard') {
