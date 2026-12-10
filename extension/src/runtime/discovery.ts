@@ -11,7 +11,7 @@
 import path from 'node:path';
 
 /** Откуда взят исполняемый файл. */
-export type RuntimeSource = 'setting' | 'path' | 'profile' | 'npx';
+export type RuntimeSource = 'bundled' | 'setting' | 'path' | 'profile' | 'npx';
 
 /** Команда запуска ACP-профиля DSH. */
 export interface RuntimeLaunchCommand {
@@ -45,6 +45,8 @@ export const RUNTIME_INSTALL_INSTRUCTIONS = [
 
 /** Настройки поиска. */
 export interface RuntimeDiscoveryOptions {
+  /** Bundled-рантайм расширения (`globalStorage/runtime/lib/bin.js`) — первый. */
+  readonly bundledPath?: string | undefined;
   /** `dsh.executablePath`; если задан и не найден — это ошибка, без fallback. */
   readonly executablePath?: string | undefined;
   /** `dsh.profile`, по умолчанию `acp`. */
@@ -58,6 +60,10 @@ export interface RuntimeDiscoveryOptions {
   readonly allowNpxFallback?: boolean | undefined;
   /** Версия пакета для `npx`, если известна. */
   readonly packageVersion?: string | undefined;
+  /** Ожидаемая версия рантайма; несовпадение — кандидат отклоняется. */
+  readonly expectedVersion?: string | undefined;
+  /** `dsh --version` для проверки совместимости. */
+  readonly probeVersion?: ((command: string) => Promise<string | undefined>) | undefined;
 }
 
 /** Ищет рантайм по цепочке кандидатов. */
@@ -89,6 +95,49 @@ export async function discoverRuntime(
       }
     });
 
+  const checkVersion = async (
+    source: RuntimeSource,
+    command: string
+  ): Promise<string | undefined> => {
+    if (options.expectedVersion === undefined || options.probeVersion === undefined) {
+      return undefined;
+    }
+    const version = await options.probeVersion(command);
+    if (version === undefined) {
+      attempts.push(`${source}: версия не определена`);
+      return undefined;
+    }
+    if (version !== options.expectedVersion) {
+      attempts.push(`${source}: версия ${version}, ожидается ${options.expectedVersion}`);
+      return version;
+    }
+    return version;
+  };
+
+  // 1. Bundled-рантайм расширения (самодостаточный VSIX, #028).
+  const bundled = options.bundledPath?.trim();
+  if (bundled !== undefined && bundled !== '') {
+    if (await isFile(bundled)) {
+      const version = await checkVersion('bundled', bundled);
+      if (
+        version === undefined ||
+        options.expectedVersion === undefined ||
+        version === options.expectedVersion
+      ) {
+        return found(attempts, {
+          command: bundled,
+          args: ['--profile', profile],
+          source: 'bundled',
+          displayPath: `bundled ${bundled}${version === undefined ? '' : ` (v${version})`}`
+        });
+      }
+      attempts.push(`bundled: несовместимая версия ${version}`);
+    } else {
+      attempts.push(`bundled: ${bundled} (не найден)`);
+    }
+  }
+
+  // 2. Явная настройка. Голое имя ищем в PATH, путь — как файл.
   const explicit = options.executablePath?.trim();
   if (explicit !== undefined && explicit !== '') {
     // Голое имя (`dsh`, дефолт настройки) ищем через PATH; путь — как файл.
@@ -96,12 +145,26 @@ export async function discoverRuntime(
     if (!looksLikePath) {
       const fromSettingPath = await which(explicit);
       if (fromSettingPath !== null) {
-        return found({
-          command: fromSettingPath,
-          args: ['--profile', profile],
-          source: 'setting',
-          displayPath: `${explicit} (${fromSettingPath})`
-        });
+        const version = await checkVersion('setting', fromSettingPath);
+        if (
+          version === undefined ||
+          options.expectedVersion === undefined ||
+          version === options.expectedVersion
+        ) {
+          return found(attempts, {
+            command: fromSettingPath,
+            args: ['--profile', profile],
+            source: 'setting',
+            displayPath: `${explicit} (${fromSettingPath})`
+          });
+        }
+        attempts.push(`setting: версия ${version} несовместима`);
+        return {
+          status: 'missing',
+          instructions: `DSH из dsh.executablePath имеет версию ${version}, ожидается ${options.expectedVersion}.
+Укажите другой путь в dsh.executablePath или обновите рантайм.`,
+          attempts
+        };
       }
       attempts.push(`dsh.executablePath: ${explicit} не найден в PATH`);
       return {
@@ -111,12 +174,26 @@ export async function discoverRuntime(
       };
     }
     if (await isFile(explicit)) {
-      return found({
-        command: explicit,
-        args: ['--profile', profile],
-        source: 'setting',
-        displayPath: explicit
-      });
+      const version = await checkVersion('setting', explicit);
+      if (
+        version === undefined ||
+        options.expectedVersion === undefined ||
+        version === options.expectedVersion
+      ) {
+        return found(attempts, {
+          command: explicit,
+          args: ['--profile', profile],
+          source: 'setting',
+          displayPath: explicit
+        });
+      }
+      attempts.push(`setting: версия ${version} несовместима`);
+      return {
+        status: 'missing',
+        instructions: `DSH из dsh.executablePath имеет версию ${version}, ожидается ${options.expectedVersion}.
+Укажите другой путь в dsh.executablePath или обновите рантайм.`,
+        attempts
+      };
     }
     attempts.push(`dsh.executablePath: ${explicit} (не найден)`);
     // Явный путь — договор: молча уходить на другой бинарь нельзя.
@@ -129,12 +206,20 @@ export async function discoverRuntime(
 
   const fromPath = await which('dsh');
   if (fromPath !== null) {
-    return found({
-      command: fromPath,
-      args: ['--profile', profile],
-      source: 'path',
-      displayPath: fromPath
-    });
+    const version = await checkVersion('path', fromPath);
+    if (
+      version === undefined ||
+      options.expectedVersion === undefined ||
+      version === options.expectedVersion
+    ) {
+      return found(attempts, {
+        command: fromPath,
+        args: ['--profile', profile],
+        source: 'path',
+        displayPath: fromPath
+      });
+    }
+    attempts.push(`PATH: dsh ${version} несовместим`);
   }
   attempts.push('PATH: dsh не найден');
 
@@ -148,12 +233,20 @@ export async function discoverRuntime(
     'dsh'
   );
   if (await isFile(profileBinary)) {
-    return found({
-      command: profileBinary,
-      args: ['--profile', profile],
-      source: 'profile',
-      displayPath: profileBinary
-    });
+    const version = await checkVersion('profile', profileBinary);
+    if (
+      version === undefined ||
+      options.expectedVersion === undefined ||
+      version === options.expectedVersion
+    ) {
+      return found(attempts, {
+        command: profileBinary,
+        args: ['--profile', profile],
+        source: 'profile',
+        displayPath: profileBinary
+      });
+    }
+    attempts.push(`профиль: dsh ${version} несовместим`);
   }
   attempts.push(`профиль: ${profileBinary} (не найден)`);
 
@@ -162,7 +255,7 @@ export async function discoverRuntime(
       options.packageVersion === undefined
         ? '@deepseek-ai/dsh'
         : `@deepseek-ai/dsh@${options.packageVersion}`;
-    return found({
+    return found(attempts, {
       command: 'npx',
       args: ['--yes', packageSpec, '--profile', profile],
       source: 'npx',
@@ -174,8 +267,11 @@ export async function discoverRuntime(
   return { status: 'missing', instructions: RUNTIME_INSTALL_INSTRUCTIONS, attempts };
 }
 
-function found(command: RuntimeLaunchCommand): RuntimeDiscoveryResult {
-  return { status: 'found', command, instructions: '', attempts: [] };
+function found(
+  attempts: readonly string[],
+  command: RuntimeLaunchCommand
+): RuntimeDiscoveryResult {
+  return { status: 'found', command, instructions: '', attempts };
 }
 
 /** Вырезает токены/креденшелы из строки лога (URL `?token=`, `Bearer …`). */

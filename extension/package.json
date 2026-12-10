@@ -192,6 +192,11 @@
         "command": "dsh.showBoard",
         "title": "Показать доску",
         "category": "DSH"
+      },
+      {
+        "command": "dsh.installRuntime",
+        "title": "Install Runtime",
+        "category": "DSH"
       }
     ],
     "configuration": {
@@ -307,6 +312,16 @@
           ],
           "default": "onSessionSelect",
           "description": "Открывать большой чат в редакторе: при выборе сессии, всегда или вручную"
+        },
+        "dsh.runtime.downloadUrl": {
+          "type": "string",
+          "default": "",
+          "description": "URL архива pinned-рантайма DSH для автономной установки (#028). Пусто — установка недоступна; архив должен содержать lib/bin.js и package.json @deepseek-ai/dsh."
+        },
+        "dsh.runtime.checksum": {
+          "type": "string",
+          "default": "",
+          "description": "SHA-512 контрольная сумма архива рантайма в формате npm integrity (sha512-...). Обязательна для установки."
         }
       }
     },

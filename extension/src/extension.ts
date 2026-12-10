@@ -69,6 +69,7 @@ import {
 } from './workspace/remote';
 import { resolveWorkspace, type ResolvedWorkspace } from './workspace/resolver';
 import { discoverRuntime } from './runtime/discovery';
+import { bundledRuntimeCommand, installBundledRuntime, PINNED_DSH_VERSION } from './runtime/bundle';
 import { AcpRuntime, type RuntimeState } from './runtime/acpRuntime';
 import { deliverToSession } from './kanban/delivery';
 
@@ -90,7 +91,8 @@ export const COMMAND_IDS = {
   openRight: 'dsh.openRight',
   openChat: 'dsh.openChat',
   openBoard: 'dsh.kanban.openBoard',
-  showBoard: 'dsh.showBoard'
+  showBoard: 'dsh.showBoard',
+  installRuntime: 'dsh.installRuntime'
 } as const;
 
 export type CommandId = (typeof COMMAND_IDS)[keyof typeof COMMAND_IDS];
@@ -109,7 +111,8 @@ const COMMAND_TITLES: Readonly<Record<CommandId, string>> = {
   [COMMAND_IDS.openRight]: 'DSH: Открыть справа',
   [COMMAND_IDS.openChat]: 'DSH: Open Chat',
   [COMMAND_IDS.openBoard]: 'DSH: Открыть Kanban-доску',
-  [COMMAND_IDS.showBoard]: 'DSH: Показать доску'
+  [COMMAND_IDS.showBoard]: 'DSH: Показать доску',
+  [COMMAND_IDS.installRuntime]: 'DSH: Install Runtime'
 };
 
 let statusBarItem: vscode.StatusBarItem | undefined;
@@ -120,6 +123,8 @@ let activeWorkspace: ResolvedWorkspace | null = null;
 let activeRuntime: DshWorkspaceRuntime | undefined;
 let contextInspector: ContextInspectorProvider | undefined;
 let chatViewProvider: ChatViewProvider | undefined;
+let extensionContext: vscode.ExtensionContext | undefined;
+let bundledRuntimePath: string | undefined;
 const sessionStore = new SessionStore();
 let chatEditor: ChatEditorController | undefined;
 let kanbanProvider: KanbanProvider | undefined;
@@ -184,6 +189,11 @@ export function activate(context: vscode.ExtensionContext): void {
   outputChannel = vscode.window.createOutputChannel('DSH');
   const log = outputChannel;
   context.subscriptions.push(log);
+  extensionContext = context;
+  bundledRuntimePath =
+    context.globalStorageUri === undefined
+      ? undefined
+      : bundledRuntimeCommand(context.globalStorageUri.fsPath);
   log.appendLine(
     `DSH for VS Code активирован: protocol ${PROTOCOL_VERSION}, workspace ${workspaceName()}`
   );
@@ -539,6 +549,7 @@ export function activate(context: vscode.ExtensionContext): void {
 
   workspaceLifecycle = registerWorkspaceLifecycle({
     context,
+    ...(bundledRuntimePath === undefined ? {} : { bundledRuntimePath }),
     log: (line) => {
       log.appendLine(line);
     },
@@ -773,6 +784,7 @@ async function checkRemoteAvailability(remoteName: string | undefined): Promise<
   }
   const configuration = vscode.workspace.getConfiguration('dsh');
   const discovery = await discoverRuntime({
+    ...(bundledRuntimePath === undefined ? {} : { bundledPath: bundledRuntimePath }),
     homeDirectory: process.env['HOME'] ?? process.env['USERPROFILE'] ?? '',
     ...(configuration.get<string>('executablePath') === undefined
       ? {}
@@ -1123,7 +1135,81 @@ async function hasKanbanBoard(): Promise<boolean> {
   });
 }
 
+/** `DSH: Install Runtime` (#028): согласие → скачивание в globalStorage. */
+async function installBundledRuntimeFromUi(): Promise<void> {
+  const configuration = vscode.workspace.getConfiguration('dsh');
+  const downloadUrl = configuration.get<string>('runtime.downloadUrl') ?? '';
+  const checksum = configuration.get<string>('runtime.checksum') ?? '';
+  if (downloadUrl.trim() === '' || checksum.trim() === '') {
+    const choice = await vscode.window.showErrorMessage(
+      'DSH: не настроен источник рантайма (dsh.runtime.downloadUrl и dsh.runtime.checksum).',
+      'Открыть настройки'
+    );
+    if (choice === 'Открыть настройки') {
+      await vscode.commands.executeCommand('workbench.action.openSettings', 'dsh.runtime');
+    }
+    return;
+  }
+  const storage = extensionContext?.globalStorageUri?.fsPath;
+  if (storage === undefined) {
+    await vscode.window.showErrorMessage('DSH: нет globalStorage — установка рантайма невозможна.');
+    return;
+  }
+  const consent = await vscode.window.showInformationMessage(
+    `Скачать DSH ${PINNED_DSH_VERSION} в каталог расширения (${storage})? ` +
+      'Системные каталоги не используются.',
+    { modal: true },
+    'Скачать',
+    'Отмена'
+  );
+  if (consent !== 'Скачать') {
+    return;
+  }
+  const result = await vscode.window.withProgress(
+    {
+      location: vscode.ProgressLocation.Notification,
+      title: `Установка DSH ${PINNED_DSH_VERSION}`,
+      cancellable: false
+    },
+    async (progress) =>
+      await installBundledRuntime({
+        globalStorageDirectory: storage,
+        downloadUrl,
+        checksum,
+        onProgress: (message) => {
+          progress.report({ message });
+          outputChannel?.appendLine(`runtime: ${message}`);
+        }
+      })
+  );
+  if (!result.ok) {
+    const choice = await vscode.window.showErrorMessage(
+      `DSH: не удалось установить рантайм: ${result.error ?? 'см. Output → DSH'}`,
+      'Указать путь',
+      'Открыть лог'
+    );
+    if (choice === 'Указать путь') {
+      await vscode.commands.executeCommand('workbench.action.openSettings', 'dsh.executablePath');
+    } else if (choice === 'Открыть лог') {
+      outputChannel?.show(true);
+    }
+    return;
+  }
+  outputChannel?.appendLine(`runtime: установлен ${result.version}: ${result.command}`);
+  const reload = await vscode.window.showInformationMessage(
+    `DSH runtime ${result.version} установлен. Перезагрузить окно, чтобы расширение его подхватило?`,
+    'Перезагрузить окно'
+  );
+  if (reload === 'Перезагрузить окно') {
+    await vscode.commands.executeCommand('workbench.action.reloadWindow');
+  }
+}
+
 async function runCommand(command: CommandId): Promise<void> {
+  if (command === COMMAND_IDS.installRuntime) {
+    await installBundledRuntimeFromUi();
+    return;
+  }
   if (command === COMMAND_IDS.openRight) {
     await focusDsh(layoutPorts());
     await moveDshToRight(layoutPorts());

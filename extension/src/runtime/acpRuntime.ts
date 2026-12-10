@@ -82,6 +82,10 @@ export interface AcpRuntimeOptions {
   /** cwd воркспейса и `cwd` для ACP-сессий. */
   readonly workspacePath: string;
   readonly executablePath?: string | undefined;
+  /** Bundled-рантайм VSIX (globalStorage/runtime/lib/bin.js), ищется первым. */
+  readonly bundledPath?: string | undefined;
+  /** Ожидаемая версия рантайма (несовместимая — понятная ошибка). */
+  readonly expectedVersion?: string | undefined;
   /** `dsh.profile`, по умолчанию `acp`. */
   readonly profile?: string | undefined;
   /** Домашний каталог для поиска профиля (`~`). */
@@ -543,7 +547,13 @@ export class AcpRuntime {
 
   async #discover(): Promise<RuntimeDiscoveryResult> {
     return discoverRuntime({
+      ...(this.#options.bundledPath === undefined
+        ? {}
+        : { bundledPath: this.#options.bundledPath }),
       executablePath: this.#options.executablePath,
+      ...(this.#options.expectedVersion === undefined
+        ? {}
+        : { expectedVersion: this.#options.expectedVersion }),
       profile: this.#options.profile,
       homeDirectory: this.#options.homeDirectory,
       ...(this.#options.discovery ?? {})

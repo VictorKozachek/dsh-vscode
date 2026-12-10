@@ -44,6 +44,8 @@ export interface DshWorkspaceRuntimeOptions {
   readonly registry: WorkspaceRegistry;
   readonly sandboxMode: string | undefined;
   readonly executablePath: string | undefined;
+  /** Bundled-рантайм VSIX (#028), ищется раньше остальных источников. */
+  readonly bundledRuntimePath?: string | undefined;
   readonly profile?: string | undefined;
   readonly homeDirectory?: string | undefined;
   readonly defaultModel?: string | undefined;

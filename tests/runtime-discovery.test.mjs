@@ -116,3 +116,49 @@ test('голое имя в dsh.executablePath ищется через PATH (де
   });
   assert.equal(missing.status, 'missing');
 });
+
+test('#028: bundled-рантайм ищется раньше setting/PATH и проверяет версию', async () => {
+  const bundled = '/storage/dsh-vscode/runtime/lib/bin.js';
+  const result = await discoverRuntime({
+    bundledPath: bundled,
+    executablePath: '/opt/dsh/bin/dsh',
+    homeDirectory: HOME,
+    isFile: async (filePath) => filePath === bundled || filePath === '/opt/dsh/bin/dsh',
+    which: async () => '/usr/local/bin/dsh',
+    expectedVersion: '0.2.2-rc.1',
+    probeVersion: async (command) => (command === bundled ? '0.2.2-rc.1' : '0.2.1')
+  });
+  assert.equal(result.status, 'found');
+  assert.equal(result.command.source, 'bundled');
+  assert.match(result.command.displayPath, /bundled/);
+  assert.match(result.command.displayPath, /0\.2\.2-rc\.1/);
+});
+
+test('#028: несовместимый bundled пропускается, берётся совместимый PATH', async () => {
+  const bundled = '/storage/dsh-vscode/runtime/lib/bin.js';
+  const result = await discoverRuntime({
+    bundledPath: bundled,
+    homeDirectory: HOME,
+    isFile: async (filePath) => filePath === bundled,
+    which: async () => '/usr/local/bin/dsh',
+    expectedVersion: '0.2.2-rc.1',
+    probeVersion: async (command) => (command === bundled ? '0.2.0' : '0.2.2-rc.1')
+  });
+  assert.equal(result.status, 'found');
+  assert.equal(result.command.source, 'path');
+  assert.ok(result.attempts.some((line) => /bundled.*0\.2\.0/.test(line)));
+});
+
+test('#028: несовместимый setting — ошибка с предложением выбрать путь', async () => {
+  const result = await discoverRuntime({
+    executablePath: '/opt/dsh/bin/dsh',
+    homeDirectory: HOME,
+    isFile: async (filePath) => filePath === '/opt/dsh/bin/dsh',
+    which: async () => null,
+    expectedVersion: '0.2.2-rc.1',
+    probeVersion: async () => '0.2.0'
+  });
+  assert.equal(result.status, 'missing');
+  assert.match(result.instructions, /версию 0\.2\.0/);
+  assert.match(result.instructions, /Укажите другой путь/);
+});

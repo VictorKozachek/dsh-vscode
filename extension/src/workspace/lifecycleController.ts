@@ -41,6 +41,8 @@ export interface WorkspaceLifecycleHostOptions {
   readonly postMessage?: ((message: ExtensionMessage) => Promise<void> | void) | undefined;
   /** Фабрика diff-редактора (#010) — в проде `VscodeDiffEditor`. */
   readonly createDiffEditor?: (() => DiffEditorPort) | undefined;
+  /** Bundled-рантайм VSIX (#028), первый кандидат discovery. */
+  readonly bundledRuntimePath?: string | undefined;
   /** Подмена опций ACP-рантайма — интеграционные тесты. */
   readonly runtimeOptions?: Partial<AcpRuntimeOptions> | undefined;
   /** Состояние ACP-рантайма активного воркспейса (статус-бар #021). */
@@ -111,6 +113,9 @@ export function registerWorkspaceLifecycle(
         registry,
         sandboxMode,
         executablePath,
+        ...(options.bundledRuntimePath === undefined
+          ? {}
+          : { bundledRuntimePath: options.bundledRuntimePath }),
         profile,
         homeDirectory: process.env['HOME'] ?? process.env['USERPROFILE'] ?? '',
         ...(defaultModel === undefined ? {} : { defaultModel }),
